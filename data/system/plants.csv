@@ -1,0 +1,8 @@
+plant_id,region_code,p_min_mw,p_max_mw,ramp_up_mw_per_h,ramp_down_mw_per_h,cost_per_mwh
+P01,EGE,20,180,45,45,1450
+P02,AKD,15,140,35,35,1600
+P03,DOG,10,130,30,30,850
+P04,GDO,10,120,30,30,950
+P05,MAR,25,230,50,50,1800
+P06,KAR,10,110,30,30,1050
+P07,ICA,20,190,45,45,1550

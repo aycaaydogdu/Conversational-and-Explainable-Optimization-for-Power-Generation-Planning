@@ -1,0 +1,1 @@
+# Eksik veya belirsiz bilgiler için soru sorar
