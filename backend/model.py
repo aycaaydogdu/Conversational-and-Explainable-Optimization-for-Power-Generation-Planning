@@ -1,0 +1,1 @@
+# 24 saatlik LP'nin amaç fonksiyonunu ve kısıtlarını kurar
