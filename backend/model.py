@@ -19,6 +19,10 @@ INPUT CONTRACT (the confirmed dict that api.py sends, see "Efe için" note)
     lines                         [{line_id, from_region, to_region, capacity_mw}, ...]
     mode                          "flexible" (default) | "strict"
     voll_per_mwh                  cost of unserved demand, default 25000
+    demand_response               {"max_fraction": 0.05, "cost_per_mwh": 8000,
+                                   "regions": [...] or None, "hours": [...] or None}
+                                  set by scenarios.py (repair "demand_response")
+    scenario_warnings             list of messages from scenarios.py (shown to the user)
 
 HOW THE NETWORK IS MODELLED
   - No `lines` given  -> "system" mode: one balance per hour with demand_mw_by_hour
@@ -27,8 +31,10 @@ HOW THE NETWORK IS MODELLED
                          demand_mw_by_region_by_hour, flows limited by line capacity.
 
 MODES
-  - flexible: unserved demand u is allowed at VOLL, so the model always solves and
-    the result shows where and when demand cannot be met (feasibility diagnosis).
+  - flexible: unserved demand u is allowed at VOLL, so a shortage of generation never
+    makes the LP infeasible; the result shows where and when demand cannot be met.
+    It can still be infeasible from too much forced output: p_min, forced minimums or
+    ramp-down limits that push generation above demand (there is no spill variable).
   - strict:   no unserved demand; if demand cannot be met, the LP is infeasible.
 
 Each constraint group is its own function below. New groups (reserve, hydro budget,
@@ -117,6 +123,9 @@ def validate(planning_input: dict) -> dict:
         if float(total[t]) < 0:
             raise PlanningInputError(f"Negative demand in hour {t}")
         if t in by_region:
+            neg = [z for z, d in by_region[t].items() if d < 0]
+            if neg:
+                raise PlanningInputError(f"Negative demand in hour {t} for region(s) {neg}")
             s = sum(by_region[t].values())
             if abs(s - float(total[t])) > 1e-6 * max(1.0, s):
                 warnings.append(f"Hour {t}: regional demands add up to {s:.1f} MW but the "
@@ -144,8 +153,13 @@ def validate(planning_input: dict) -> dict:
             raise PlanningInputError(
                 f"Plant {pid}: initial output {q['initial_output_mw']} MW is outside "
                 f"[{q['p_min_mw']}, {q['p_max_mw']}] MW")
-        if regions and q["region_code"] not in regions:
-            warnings.append(f"Plant {pid} is in region {q['region_code']}, which has no demand")
+        for t, m in q["min_output_by_hour"].items():
+            if q["available"] and m > q["p_max_mw"] + 1e-9:
+                warnings.append(f"Plant {pid}: forced minimum {m:.0f} MW in hour {t} is above its "
+                                f"capacity {q['p_max_mw']:.0f} MW; the capacity is used instead")
+            if not q["available"] and m > 0:
+                warnings.append(f"Plant {pid} is out of service, so its forced output in hour {t} "
+                                f"is ignored")
         plants.append(q)
     if len({p["plant_id"] for p in plants}) != len(plants):
         raise PlanningInputError("Plant ids are not unique")
@@ -157,11 +171,21 @@ def validate(planning_input: dict) -> dict:
             raise PlanningInputError(f"Line {ln.get('line_id', '?')} is missing {missing}")
         q = {f: ln[f] for f in LINE_FIELDS}
         q["capacity_mw"] = float(q["capacity_mw"])
+        if q["capacity_mw"] < 0:
+            raise PlanningInputError(f"Line {q['line_id']}: capacity cannot be negative")
+        if q["from_region"] == q["to_region"]:
+            raise PlanningInputError(f"Line {q['line_id']} starts and ends in the same region")
         for z in (q["from_region"], q["to_region"]):
             if z not in regions:
                 raise PlanningInputError(f"Line {q['line_id']} uses unknown region {z}")
         lines.append(q)
+    if len({ln["line_id"] for ln in lines}) != len(lines):
+        raise PlanningInputError("Line ids are not unique")
     if lines:
+        orphans = [p["plant_id"] for p in plants if p["region_code"] not in regions]
+        if orphans:
+            raise PlanningInputError(f"Plants {orphans} are in a region with no demand and no "
+                                     f"line, so their output could not reach any demand")
         for t in hours:
             for z in regions:
                 if z not in by_region.get(t, {}):
@@ -176,11 +200,25 @@ def validate(planning_input: dict) -> dict:
     mode = pi.get("mode", "flexible")
     if mode not in ("flexible", "strict"):
         raise PlanningInputError("mode must be 'flexible' or 'strict'")
+
+    dr = pi.get("demand_response")
+    if dr is not None:
+        frac, price = float(dr.get("max_fraction", 0)), float(dr.get("cost_per_mwh", 0))
+        if not 0 < frac <= 1:
+            raise PlanningInputError("demand_response.max_fraction must be in (0, 1]")
+        if price < 0:
+            raise PlanningInputError("demand_response.cost_per_mwh cannot be negative")
+        dr_regions = dr.get("regions")
+        if dr_regions is not None and not lines:
+            raise PlanningInputError("Demand response by region needs the regional (lines) model")
+        dr = {"max_fraction": frac, "cost_per_mwh": price, "regions": dr_regions,
+              "hours": [int(h) for h in dr["hours"]] if dr.get("hours") is not None else None}
+    warnings = list(pi.get("scenario_warnings", [])) + warnings
     return {"hours": hours, "total": {t: float(total[t]) for t in hours}, "by_region": by_region,
             "regions": regions, "plants": plants, "lines": lines, "mode": mode,
             "voll": float(pi.get("voll_per_mwh", DEFAULT_VOLL)),
             "currency": pi.get("currency", "TRY"), "provenance": pi.get("provenance", {}),
-            "warnings": warnings}
+            "demand_response": dr, "warnings": warnings}
 
 
 # ---------------------------------------------------------------- builder
@@ -236,6 +274,16 @@ def _add_unserved(b, v, nodes, demand):
             b.col("u", (n, t), v["voll"], 0.0, demand[(n, t)])
 
 
+def _add_demand_response(b, v, nodes, demand):
+    # Here we add d[n,t]: demand the operator pays consumers to drop (repair "demand_response").
+    # It is limited to max_fraction of the demand and costs less than VOLL, so it is used first.
+    dr = v["demand_response"]
+    for n in nodes:
+        for t in v["hours"]:
+            on = (dr["regions"] is None or n in dr["regions"]) and (dr["hours"] is None or t in dr["hours"])
+            b.col("d", (n, t), dr["cost_per_mwh"], 0.0, dr["max_fraction"] * demand[(n, t)] if on else 0.0)
+
+
 # ---------------------------------------------------------------- constraints
 def _balance(b, v, nodes, demand, regional):
     # 1. Here we make generation (+ inflow - outflow) (+ unserved) equal demand at every
@@ -249,6 +297,8 @@ def _balance(b, v, nodes, demand, regional):
                 e += [(b.cols[("f", (ln["line_id"], t))], -1.0) for ln in v["lines"] if ln["from_region"] == n]
             if v["mode"] == "flexible":
                 e.append((b.cols[("u", (n, t))], 1.0))
+            if v["demand_response"] is not None:
+                e.append((b.cols[("d", (n, t))], 1.0))
             b.row("balance", (n, t), demand[(n, t)], demand[(n, t)], e)
 
 
@@ -287,6 +337,8 @@ def build_model(planning_input: dict) -> LP:
         _add_flows(b, v)
     if v["mode"] == "flexible":
         _add_unserved(b, v, nodes, demand)
+    if v["demand_response"] is not None:
+        _add_demand_response(b, v, nodes, demand)
     _balance(b, v, nodes, demand, regional)
     _ramping(b, v)
 
