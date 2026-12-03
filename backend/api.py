@@ -14,15 +14,18 @@ from importlib import import_module
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, TypeAdapter
 from starlette.concurrency import run_in_threadpool
 
 from .clarify import OpenAIConfigurationError, OpenAIResponseError, Turn, clarify
 
 app = FastAPI(title="ENS491 Dispatch API")
-SYSTEM_DATA = Path(os.environ.get(
-    "ENS491_SYSTEM_DATA", Path(__file__).resolve().parents[1] / "data" / "system"
-))
+ROOT = Path(__file__).resolve().parents[1]
+SYSTEM_DATA = Path(os.environ.get("ENS491_SYSTEM_DATA", ROOT / "data" / "system"))
+EXAMPLES = ROOT / "data" / "examples"
+FRONTEND = ROOT / "frontend" / "bitirme_basic_ui.html"
+EXAMPLE_FILES = {"demand.csv", "plant_state.csv"}
 HOURS = range(24)
 MAX_CSV_BYTES = 1_000_000
 PLANT_NUMBERS = (
@@ -384,3 +387,22 @@ async def solve_dispatch(request: ConfirmRequest):
     """Execute the exact review that the user confirmed."""
     review = load_review_token(request.review_token)
     return await run_in_threadpool(execute, review)
+
+
+@app.get("/")
+def ui():
+    """Dispatch console. Same origin as /dispatch so the browser can post the CSVs."""
+    if not FRONTEND.is_file():
+        raise HTTPException(404, "Dispatch console is missing")
+    return FileResponse(FRONTEND, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/examples/{filename}")
+def example_csv(filename: str):
+    """Synthetic demand and plant-state files the console can load."""
+    if filename not in EXAMPLE_FILES:
+        raise HTTPException(404, "Unknown example file")
+    path = EXAMPLES / filename
+    if not path.is_file():
+        raise HTTPException(404, "Example file is missing")
+    return FileResponse(path, media_type="text/csv")

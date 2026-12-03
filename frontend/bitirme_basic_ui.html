@@ -7,12 +7,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&family=Red+Hat+Mono:wght@400&display=swap" rel="stylesheet">
 <style>
-/* VOICE work: a calm control-room tool shown to a supervisor
-   IDEA the dispatcher's console: conversation on the left, the grid on the right
-   PICTURE a live five-region transmission map; binding line lights up in magenta
-   COLOUR white ground, oxford blue band and lines, magenta for binding constraints / infeasibility
-   TYPE Red Hat Display + Red Hat Text
-   LAYOUT laptop: chat 40% | map + tabs 60%; phone: chat, then map, then tabs */
+/* Dispatch console: conversation on the left, the confirmed plan on the right.
+   White ground, oxford blue band, magenta for binding limits and infeasibility.
+   Numbers on the right come from /dispatch and /dispatch/solve. */
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#070f26);--ink:light-dark(#0e1530,#e8ecf7);--mute:light-dark(#5a6382,#9aa5c4);--line:light-dark(#dfe3ee,#1f2b52);--panel:light-dark(#f4f6fb,#0d1834);--blue:light-dark(#0b1f4b,#8fb0ff);--band:#0b1f4b;--mag:#e0115f;--ok:light-dark(#1d6b45,#6fd3a0)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
@@ -22,205 +19,1003 @@ header{background:var(--band);color:#fff;padding:14px max(3vw,16px);display:flex
 header h1{font:700 22px/1.1 "Red Hat Display",sans-serif;margin:0;letter-spacing:-.01em}
 header .sub{color:#b9c6ea;font-size:14px}
 .pill{font-size:13px;padding:4px 10px;border-radius:99px;background:rgba(255,255,255,.12);color:#e6ebfa;white-space:nowrap}
-.pill.proto{background:var(--mag);color:#fff}
 header .sp{flex:1}
 header button{font:600 14px "Red Hat Text";background:transparent;color:#fff;border:1px solid rgba(255,255,255,.35);border-radius:8px;padding:8px 12px;min-height:40px;cursor:pointer}
 header button:hover{background:rgba(255,255,255,.1)}
 main{flex:1;display:grid;grid-template-columns:minmax(0,4fr) minmax(0,6fr);min-height:0}
 #chat{display:flex;flex-direction:column;border-right:1px solid var(--line);min-height:0}
+#files{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px max(2vw,16px);border-bottom:1px solid var(--line);background:var(--panel)}
+.filebtn,#sample{font:600 14px "Red Hat Text";text-align:left;padding:8px 12px;min-height:40px;border-radius:10px;border:1px solid var(--blue);background:var(--bg);color:var(--blue);cursor:pointer;max-width:18em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.filebtn:hover,#sample:hover,.chip:hover{background:color-mix(in srgb,var(--blue) 10%,var(--bg))}
 #log{flex:1;overflow-y:auto;padding:18px max(2vw,16px);display:flex;flex-direction:column;gap:14px}
-.m{max-width:92%;padding:11px 14px;border-radius:14px;font-size:15.5px}
+.m{max-width:92%;padding:11px 14px;border-radius:14px;font-size:15.5px;overflow-wrap:anywhere}
 .m.u{align-self:flex-end;background:var(--band);color:#fff;border-bottom-right-radius:4px}
 .m.a{align-self:flex-start;background:var(--panel);border:1px solid var(--line);border-bottom-left-radius:4px}
+.m.sys{align-self:flex-start;color:var(--mute);font-size:14px;padding:0 2px}
 .m.a p{margin:0 0 8px}.m.a p:last-child{margin:0}
 .m.a ul{margin:4px 0 8px;padding-left:20px}
 .m b.k{color:var(--mag)}
+.card{margin-top:10px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg)}
+.card ul{margin:6px 0 0}
 .steps{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
 .st{font-size:13px;padding:3px 9px;border-radius:99px;border:1px solid var(--line);color:var(--mute);white-space:nowrap}
 .st.on{border-color:var(--ok);color:var(--ok)}
+.st.bad{border-color:var(--mag);color:var(--mag)}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .chip{font:500 14px "Red Hat Text";text-align:left;padding:8px 12px;min-height:40px;border-radius:10px;border:1px solid var(--blue);background:var(--bg);color:var(--blue);cursor:pointer}
-.chip:hover{background:color-mix(in srgb,var(--blue) 10%,var(--bg))}
+.chip.primary{background:var(--mag);border-color:var(--mag);color:#fff}
+.chip.primary:hover{background:color-mix(in srgb,var(--mag) 88%,#000)}
+.chip:disabled,.filebtn:disabled,#sample:disabled{opacity:.45;cursor:default}
 .chip:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
 .typing{color:var(--mute);font-size:14px;align-self:flex-start}
 form{display:flex;gap:8px;padding:12px max(2vw,16px);border-top:1px solid var(--line)}
 #q{flex:1;font:16px "Red Hat Text";padding:11px 14px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);min-height:46px}
 #send{font:600 15px "Red Hat Text";padding:0 18px;border-radius:10px;border:0;background:var(--mag);color:#fff;cursor:pointer;min-height:46px}
+#send:disabled{opacity:.45;cursor:default}
 #side{overflow-y:auto;padding:18px max(2vw,16px) 28px;display:flex;flex-direction:column;gap:14px}
 #side>*{flex:none}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5em,1fr));gap:10px}
 .kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
 .kpi span{display:block;font-size:13px;color:var(--mute)}
-.kpi strong{font:700 clamp(17px,1.8vw,21px)/1.2 "Red Hat Display"}
+.kpi strong{font:700 clamp(17px,1.8vw,21px)/1.2 "Red Hat Display";overflow-wrap:anywhere}
 .kpi.bad strong{color:var(--mag)}
+.kpi.ok strong{color:var(--ok)}
+.banner{border:1px solid var(--line);border-left:4px solid var(--mag);background:var(--panel);border-radius:10px;padding:10px 12px;font-size:14px}
 .mapbox{border:1px solid var(--line);border-radius:14px;overflow:hidden}
-.maphead{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 12px;padding:10px 14px;border-bottom:1px solid var(--line);font-size:14px}
+.maphead{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 12px;padding:10px 14px;border-bottom:1px solid var(--line);font-size:14px;align-items:center}
 .maphead strong{font:600 15px "Red Hat Display"}
+.plantog{display:flex;gap:6px;flex-wrap:wrap}
+.plantog button{font:600 13px "Red Hat Text";padding:6px 10px;min-height:36px;border-radius:99px;border:1px solid var(--line);background:var(--bg);color:var(--mute);cursor:pointer}
+.plantog button[aria-pressed=true]{border-color:var(--mag);color:var(--ink)}
 .leg{display:flex;gap:12px;color:var(--mute);font-size:13px;flex-wrap:wrap}
 .leg i{display:inline-block;width:18px;height:4px;border-radius:2px;vertical-align:middle;margin-right:5px}
-.fig{position:relative;min-height:380px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.hourrow{display:flex;align-items:center;gap:10px;padding:8px 14px 0;font-size:14px}
+.hourrow input[type=range]{flex:1;accent-color:var(--mag)}
+.fig{position:relative;min-height:420px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
 svg text{paint-order:stroke;stroke:var(--bg);stroke-width:4px;font-family:"Red Hat Text"}
-.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line)}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .tab{font:600 15px "Red Hat Text";padding:10px 14px;min-height:44px;border:0;background:none;color:var(--mute);border-bottom:3px solid transparent;cursor:pointer}
 .tab[aria-selected=true]{color:var(--ink);border-color:var(--mag)}
+#pane{padding-top:12px}
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:15px}
 th{font-weight:600;color:var(--mute);font-size:13px;text-align:right;padding:8px 8px;border-bottom:1px solid var(--line)}
 th:first-child,td:first-child{text-align:left}
 td{padding:8px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 td.neg{color:var(--mag)}
+td.ok{color:var(--ok)}
+.tag{font-size:12px;padding:2px 7px;border-radius:99px;border:1px solid var(--line);white-space:nowrap}
+.tag.bind{color:var(--mag);border-color:var(--mag)}
 .mod dt{font-weight:600;margin-top:10px}.mod dd{margin:2px 0 0;color:var(--mute)}
 .mod code,.ev{font:14px/1.5 "Red Hat Mono",monospace}
-.ev{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+.ev{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}
 .note{font-size:13px;color:var(--mute)}
-.alog{margin:6px 0 0;padding-left:20px}.alog li{margin:2px 0}
+h3.sec{font:600 15px "Red Hat Display";margin:16px 0 8px}
 @media(max-width:820px){main{grid-template-columns:minmax(0,1fr)}#chat{border-right:0;border-bottom:1px solid var(--line);height:72svh}body{display:block}html,body{height:auto}}
-@media(max-width:520px){table{font-size:13px}td,th{padding:6px 4px}.fig{min-height:290px}}
+@media(max-width:520px){table{font-size:13px}td,th{padding:6px 4px}.fig{min-height:320px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 <header>
-  <h1>Enerji Optimizasyon Asistanı</h1>
+  <div>
+    <h1>Enerji Optimizasyon Asistanı</h1>
+    <div class="sub">24 saatlik ekonomik yük dağıtımı · onaylı öneri, tesis komutu değil</div>
+  </div>
   <span class="sp"></span>
+  <span class="pill" id="pill">Girdi bekleniyor</span>
   <button id="reset" type="button">Yeni sohbet</button>
 </header>
 <main>
   <section id="chat" aria-label="Sohbet">
+    <div id="files">
+      <button class="filebtn" id="pick-demand" type="button">Talep CSV</button>
+      <button class="filebtn" id="pick-state" type="button">Santral durumu CSV</button>
+      <button id="sample" type="button">Örnek veri</button>
+      <input id="demand" type="file" accept=".csv,text/csv" hidden>
+      <input id="state" type="file" accept=".csv,text/csv" hidden>
+    </div>
     <div id="log" aria-live="polite"></div>
-    <form id="f"><input id="q" autocomplete="off" placeholder="Problemi ya da sorunu yaz…" aria-label="Mesaj"><button id="send" type="submit">Gönder</button></form>
+    <form id="f">
+      <input id="q" autocomplete="off" placeholder="Planı ya da soruyu yaz…" aria-label="Mesaj">
+      <button id="send" type="submit">Gönder</button>
+    </form>
   </section>
   <section id="side" aria-label="Model ve sonuçlar">
     <div class="kpis" id="kpis"></div>
+    <div id="banner" class="banner" hidden></div>
     <div class="mapbox">
-      <div class="maphead"><strong id="maptitle"></strong><span class="leg"><span><i style="background:var(--blue)"></i>Hat akışı</span><span><i style="background:var(--mag)"></i>Bağlayıcı hat</span></span></div>
-      <div class="fig"><svg id="map" role="img" aria-label="Bölgeler arası iletim haritası"></svg></div>
+      <div class="maphead">
+        <strong id="maptitle">Talep ve plan</strong>
+        <div class="plantog" id="plantog"></div>
+        <span class="leg" id="legend"></span>
+      </div>
+      <div class="hourrow">
+        <label for="hour">Saat</label>
+        <input id="hour" type="range" min="0" max="23" value="0" disabled>
+        <span id="hourlabel">0:00–1:00</span>
+      </div>
+      <div class="fig"><svg id="map" role="img" aria-label="Bölge talebi ve saatlik üretim profili"></svg></div>
     </div>
     <div>
       <div class="tabs" role="tablist">
         <button class="tab" role="tab" id="t-res" aria-selected="true">Sonuç</button>
+        <button class="tab" role="tab" id="t-cmp" aria-selected="false">Karşılaştırma</button>
         <button class="tab" role="tab" id="t-mod" aria-selected="false">Model</button>
-        <button class="tab" role="tab" id="t-ev" aria-selected="false">Kanıt nesnesi</button>
+        <button class="tab" role="tab" id="t-ev" aria-selected="false">Kanıt</button>
       </div>
-      <div id="pane" style="padding-top:12px"></div>
+      <div id="pane"></div>
     </div>
-    <p class="note">Örnek veri: bölge talepleri, kapasiteler ve maliyetler sentetiktir; sayılar referans modelden elle hesaplanmıştır.</p>
+    <p class="note">Sayılar, onaydan sonra çözücünün döndürdüğü kanıttan gelir. Örnek CSV dosyaları sentetiktir. Hat çizimi yalnızca kanıtta akış varsa görünür.</p>
   </section>
 </main>
 <script>
 {
-const R=['Marmara','Ege','Akdeniz','İç Anadolu','Doğu Anadolu'];
-const P=[[.27,0],[.06,.5],[.36,1],[.6,.52],[.9,.52]];
-const LB=[-1,1,1,-1,1];
-const CAP=[19000,10500,8000,6800,12500];
-const L=[[4,3,4000],[3,0,5000],[1,0,3000],[2,3,2500],[1,2,2000]];
-const D0=[17500,8500,6500,7500,6000];
-const nf=n=>Math.round(n).toLocaleString('tr-TR');
-const S={
- input:{t:'Girdi verisi · henüz çözülmedi',dem:D0},
- base:{t:'Temel plan · yarın 19:00',dem:D0,gen:[15800,8900,6700,4600,10000],flow:[4000,1300,400,200,0],lmp:[2880,2880,2880,2880,1150],cost:112.2,bind:'Doğu → İç Anadolu',sh:1730},
- wind:{t:'What-if · rüzgâr %30 düşük',dem:D0,gen:[15800,8900,6700,4600,10000],flow:[4000,1300,400,200,0],lmp:[3040,3040,3040,3040,1150],cost:117.1,bind:'Doğu → İç Anadolu',sh:1890,batch:true},
- inf:{t:'Talep +%25 · çözüm yok',dem:D0.map(d=>d*1.25),inf:true},
- r1:{t:'Onarım 1 · talep tarafı katılımı',dem:[20775,10225,8125,9175,7500],gen:[19000,10500,8000,6800,11500],flow:[4000,1500,275,-125,0],lmp:[6000,6000,6000,6000,1150],cost:168.8,bind:'Doğu → İç Anadolu',sh:4850,shed:1700},
- r2:{t:'Onarım 2 · soğuk yedek + katılım',dem:[21175,10625,8125,9375,7500],gen:[20000,10500,8000,6800,11500],flow:[4000,1300,-125,-125,0],lmp:[6000,6000,6000,6000,1150],cost:166.9,bind:'Doğu → İç Anadolu',sh:4850,shed:700}
+const API = location.protocol === "file:" ? "http://127.0.0.1:8000" : "";
+const REGION_NAMES = {
+  EGE: "Ege", AKD: "Akdeniz", DOG: "Doğu Anadolu", GDO: "Güneydoğu Anadolu",
+  MAR: "Marmara", KAR: "Karadeniz", ICA: "İç Anadolu",
 };
-let cur='input',tab='res',asm=[],busy=false;
-const $=id=>document.getElementById(id);
-const log=$('log'),svg=$('map');
-
-const draw=()=>{const W=svg.clientWidth,H=svg.clientHeight,s=S[cur],sm=W<520;
- const px=i=>[60+P[i][0]*(W-120),74+P[i][1]*(H-146)];
- let h=`<defs>${[['B','var(--blue)'],['M','var(--mag)']].map(([i,c])=>`<marker id="ar${i}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="${c}"/></marker>`).join('')}</defs>`;
- L.forEach(([a,b,lim],k)=>{let f=s.flow?s.flow[k]:0;let [x1,y1]=px(a),[x2,y2]=px(b);if(f<0){[x1,y1,x2,y2]=[x2,y2,x1,y1]}
-  const bind=s.flow&&Math.abs(f)>=lim,dx=x2-x1,dy=y2-y1,len=Math.hypot(dx,dy),r=30,ux=dx/len,uy=dy/len;
-  const c=bind?'var(--mag)':'var(--blue)',w=s.flow?2+8*Math.abs(f)/lim:2;
-  h+=`<line x1="${x1+ux*r}" y1="${y1+uy*r}" x2="${x2-ux*(r+4)}" y2="${y2-uy*(r+4)}" stroke="${c}" stroke-width="${w.toFixed(1)}" stroke-opacity="${s.flow?(f===0?.25:.9):.3}" ${s.flow&&f!==0?`marker-end="url(#ar${bind?'M':'B'})"`:''} stroke-linecap="round"/>`;
-  const nx=-uy,ny=ux,sg=ny>0?-1:1,mx=(x1+x2)/2+nx*14*sg,my=(y1+y2)/2+ny*14*sg+4;
-  h+=`<text x="${mx}" y="${my}" text-anchor="middle" font-size="13" fill="${bind?'var(--mag)':'var(--mute)'}" font-weight="${bind?600:400}">${s.flow?nf(Math.abs(f))+' / ':'≤ '}${nf(lim)}${sm?'':' MW'}</text>`});
- R.forEach((n,i)=>{const [x,y]=px(i),cheap=s.lmp&&s.lmp[i]<2000;
-  h+=`<circle cx="${x}" cy="${y}" r="26" fill="var(--bg)" stroke="${s.inf?'var(--mag)':'var(--blue)'}" stroke-width="2.5"/>`;
-  h+=`<text x="${x}" y="${y+5}" text-anchor="middle" font-size="13" font-weight="600" fill="var(--ink)">${s.gen?Math.round(s.gen[i]/1000*10)/10+'k':Math.round(s.dem[i]/100)/10+'k'}</text>`;
-  const ly=LB[i]<0?y-52:y+44;
-  h+=`<text x="${x}" y="${ly}" text-anchor="middle" font-size="14" font-weight="600" fill="var(--ink)">${sm&&n.length>8?n.split(' ')[0]:n}</text>`;
-  if(s.lmp)h+=`<text x="${x}" y="${ly+17}" text-anchor="middle" font-size="13" fill="${cheap?'var(--ok)':'var(--mute)'}">${nf(s.lmp[i])} TL/MWh</text>`});
- svg.innerHTML=h};
-const ro=new ResizeObserver(draw);ro.observe(svg);
-
-const kpi=(l,v,bad)=>`<div class="kpi${bad?' bad':''}"><span>${l}</span><strong>${v}</strong></div>`;
-const side=()=>{const s=S[cur];$('maptitle').textContent=s.t;
- const td=s.dem.reduce((a,b)=>a+b,0);
- $('kpis').innerHTML=s.inf?kpi('Talep',nf(td)+' MW')+kpi('Kullanılabilir arz','55.800 MW')+kpi('Açık','1.700 MW',1)+kpi('Durum','Çözüm yok',1)
-  :s.gen?kpi('Toplam maliyet',String(s.cost).replace('.',',')+' mn TL/sa')+kpi(s.shed?'Karşılanan talep':'Talep',nf(td)+' MW')+kpi('Bağlayıcı hat',s.bind,1)+kpi(s.batch?'Senaryo':'Çözüm süresi',s.batch?'1.000 (GPU)':'0,04 sn')
-  :kpi('Talep',nf(td)+' MW')+kpi('Kurulu kapasite','56.800 MW')+kpi('Bölge / hat','5 / 5')+kpi('Durum','Çözülmedi');
- draw();pane()};
-const pane=()=>{const s=S[cur];let h='';
- if(tab==='res'){
-  if(s.gen){h=`<div class="scroll"><table><thead><tr><th>Bölge</th><th>Talep (MW)</th><th>Üretim (MW)</th><th>Net (MW)</th><th>Fiyat (TL/MWh)</th></tr></thead><tbody>${R.map((n,i)=>{const net=s.gen[i]-s.dem[i];return `<tr><td>${n}</td><td>${nf(s.dem[i])}</td><td>${nf(s.gen[i])}</td><td class="${net<0?'neg':''}">${net>0?'+':''}${nf(net)}</td><td>${nf(s.lmp[i])}</td></tr>`}).join('')}</tbody></table></div>`;
-   if(s.batch)h+=`<p class="note" style="margin-top:10px">1.000 rüzgâr senaryosu (−%10 ile −%40 arası) toplu PDLP ile çözüldü: ortalama 116,8 · P5 114,0 · P95 120,3 mn TL/sa.</p>`}
-  else h=`<div class="scroll"><table><thead><tr><th>Bölge</th><th>Talep (MW)</th><th>Kapasite (MW)</th></tr></thead><tbody>${R.map((n,i)=>`<tr><td>${n}</td><td>${nf(s.dem[i])}</td><td>${nf(CAP[i])}</td></tr>`).join('')}</tbody></table></div>`}
- else if(tab==='mod'){h=`<dl class="mod"><dt>Karar değişkenleri</dt><dd><code>p[b,k]</code> bölge b, kaynak k üretimi · <code>f[h]</code> hat akışı${cur.startsWith('r')?' · <code>s[b]</code> karşılanmayan talep':''}</dd>
-  <dt>Amaç</dt><dd><code>min Σ c[k]·p[b,k]${cur.startsWith('r')?' + Σ VOLL·s[b]':''}</code></dd>
-  <dt>Kısıtlar</dt><dd>Güç dengesi (5) · üretim kapasitesi · <code>|f[h]| ≤ F̄[h]</code> hat limitleri (5) · yenilenebilir tahmin üst sınırı</dd>
-  <dt>Varsayım kaydı</dt><dd><ol class="alog">${asm.length?asm.map(a=>`<li>${a}</li>`).join(''):'<li>Henüz model kurulmadı.</li>'}</ol></dd></dl>`}
- else{const e=s.gen?{senaryo:cur,durum:'optimal',amac_mnTL:s.cost,bagLayici_kisitlar:[{kisit:'hat_limit[Doğu→İç Anadolu]',deger:4000,golge_fiyat:s.sh}],bolge_fiyatlari:Object.fromEntries(R.map((n,i)=>[n,s.lmp[i]])),dogrulama:{primal_hata:'1e-7',dual_bosluk:'2e-7'}}
-  :s.inf?{senaryo:'inf',durum:'infeasible',celisen_kisitlar:['guc_dengesi[Marmara]','guc_dengesi[Ege]','hat_limit[Doğu→İç Anadolu]','kapasite[*]'],minimum_acik_MW:1700,sertifika:'Farkas ışını (dual)'}:{durum:'cozulmedi'};
-  h=`<pre class="ev">${JSON.stringify(e,null,2).replace(/</g,'&lt;')}</pre><p class="note">LLM yalnızca bu nesnedeki alanları anlatabilir.</p>`}
- $('pane').innerHTML=h};
-document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>{tab=b.id.slice(2);document.querySelectorAll('.tab').forEach(x=>x.setAttribute('aria-selected',x===b));pane()}));
-
-const add=(cls,html)=>{const d=document.createElement('div');d.className='m '+cls;d.innerHTML=html;log.appendChild(d);log.scrollTop=log.scrollHeight;return d};
-const chips=a=>`<div class="chips">${a.map(c=>`<button class="chip" type="button" data-q="${c}">${c}</button>`).join('')}</div>`;
-const steps=(a,n)=>`<div class="steps">${a.map((s,i)=>`<span class="st${i<n?' on':''}">${i<n?'✓ ':''}${s}</span>`).join('')}</div>`;
-const PIPE=['Model çıkarıldı','Doğrulandı','Çözüldü','Kanıt üretildi'];
-
-const A={
- hello:{html:`<p>Merhaba! Elektrik yük dağıtımı problemini günlük dille anlatabilirsin. Türkiye'yi 5 bölge ve 5 iletim hattı olarak modelliyorum.</p><p>Örneğin şunları deneyebilirsin:</p>`+chips(['Yarın 19:00 için en ucuz üretim planını çıkar','Maliyeti en aza indir'])},
- clar:{html:`<p>Modeli kurmadan önce bir şeyi netleştirmem gerek: <b>hangi zaman dilimi</b> için optimize edeyim?</p>`+chips(['Yarın 19:00 (puant saat)','Yarının tamamı (24 saat)'])},
- day:{html:`<p>Bu prototipte şimdilik yalnızca tek saatlik model var. 24 saatlik modelde rampa kısıtları ve batarya durumu da eklenecek. Puant saatle devam edelim mi?</p>`+chips(['Yarın 19:00 (puant saat)'])},
- base:{sc:'base',pipe:1,asm:['Zaman: yarın 19:00, tek saat (kullanıcı seçti)','Hat modeli: taşıma modeli, iletim kayıpları ihmal','Talep ve rüzgâr tahmini: sentetik örnek veri'],
-  html:`<p>Optimal plan bulundu. Toplam maliyet <b>112,2 mn TL/saat</b>.</p><ul><li>Doğu Anadolu ucuz hidrosunu İç Anadolu'ya aktarıyor, ancak hat <b class="k">4.000 MW limitinde dolu</b>.</li><li>Bu yüzden Doğu'nun fiyatı 1.150, diğer bölgelerin 2.880 TL/MWh.</li></ul>`+chips(['Rüzgâr %30 düşük gelirse ne olur?','Doğu\'daki hidro neden tam kullanılmadı?','Talep %25 artarsa?'])},
- wind:{sc:'wind',pipe:1,solver:'Çözücü: toplu PDLP · GPU (simüle)',asm:['What-if: rüzgâr tahmini %30 aşağı (−1.650 MW)','Belirsizlik: 1.000 senaryo, rüzgâr −%10…−%40'],
-  html:`<p>Rüzgâr %30 düşük gelirse kayıp 1.650 MW doğalgazla karşılanıyor. Maliyet <b>112,2 → 117,1 mn TL/sa (+%4,4)</b>, fiyat 2.880 → 3.040 TL/MWh.</p><p>Tek senaryoya güvenmemek için 1.000 rüzgâr senaryosunu GPU'da topluca çözdüm: maliyet %90 olasılıkla <b>114,0–120,3 mn TL/sa</b> arasında. Darboğaz yine Doğu → İç Anadolu hattı.</p>`+chips(['Doğu\'daki hidro neden tam kullanılmadı?','Talep %25 artarsa?'])},
- why:{sc:'base',pipe:1,
-  html:`<p>Doğu Anadolu'da <b>2.500 MW</b> hidro kapasite boşta kalıyor, çünkü bölgenin bölge dışına satabileceği her MW Doğu → İç Anadolu hattından geçmek zorunda ve bu hat <b class="k">4.000 MW ile tam dolu</b>.</p><p>Kanıt: bu hat kısıtının gölge fiyatı <b>1.730 TL/MWh</b>. Hat 500 MW daha taşıyabilseydi maliyet yaklaşık <b>865 bin TL/saat</b> düşerdi (sadece küçük değişiklikler için geçerli, yerel tahmin).</p>`+chips(['Rüzgâr %30 düşük gelirse ne olur?','Talep %25 artarsa?'])},
- inf:{sc:'inf',pipe:0,asm:['What-if: tüm bölgelerde talep +%25 (57.500 MW)'],
-  html:`<div class="steps"><span class="st on">✓ Model çıkarıldı</span><span class="st on">✓ Doğrulandı</span><span class="st" style="border-color:var(--mag);color:var(--mag)">Çözüm yok</span></div><p>Talep +%25 olunca <b class="k">uygun çözüm yok</b>. Kurulu kapasite 56.800 MW, ama Doğu'dan çıkış hattı dolu olduğu için kullanılabilir arz 55.800 MW. Talep 57.500 MW, yani <b>1.700 MW açık</b> var.</p><p>En küçük değişiklikle çözülebilir hâle getiren iki seçenek buldum:</p><ul><li><b>1:</b> 1.700 MW talep tarafı katılımı (Marmara 1.100, Ege 400, İç Anadolu 200)</li><li><b>2:</b> Marmara'da 1.000 MW soğuk yedek + 700 MW talep katılımı</li></ul><p class="note">Hat termik limitini aşmayı önermiyorum: bu bir ekipman güvenlik sınırı, ekonomik bir tercih değil.</p>`+chips(['Seçenek 1\'i uygula','Seçenek 2\'yi uygula','Hattı gevşetsek olmaz mı?'])},
- r1:{sc:'r1',pipe:1,asm:['Onarım 1: 1.700 MW talep tarafı katılımı (bedel 6.000 TL/MWh)'],
-  html:`<p>Seçenek 1 uygulandı. Plan artık uygun: maliyet <b>168,8 mn TL/sa</b> (katılım bedeli 10,2 mn dahil). Tüm termik kapasite dolu, fiyatı talep katılımı belirliyor.</p>`+chips(['Seçenek 2\'yi uygula','Baştan başla'])},
- r2:{sc:'r2',pipe:1,asm:['Onarım 2: 1.000 MW soğuk yedek (Marmara) + 700 MW talep katılımı'],
-  html:`<p>Seçenek 2 uygulandı: maliyet <b>166,9 mn TL/sa</b>. Seçenek 1'den 1,9 mn TL daha ucuz ama soğuk yedeğin devreye girmesi için yaklaşık <b>4 saat önceden</b> talimat gerekiyor.</p>`+chips(['Seçenek 1\'i uygula','Baştan başla'])},
- hat:{html:`<p>Hat limiti operasyonda gevşetilebilecek bir kısıt değil: aşılırsa iletkenler ısınır ve koruma devreye girer. Bunu yatırım sorusu olarak ele alabiliriz. Kapasite artışı planlama modelinde ayrı bir senaryo olarak denenebilir.</p>`+chips(['Seçenek 1\'i uygula','Seçenek 2\'yi uygula'])},
- shadow:{sc:'base',pipe:1,html:`<p>Gölge fiyatlar (dual değerler):</p><ul><li>Doğu → İç Anadolu hattı: <b class="k">1.730 TL/MWh</b> (tek bağlayıcı kısıt)</li><li>Diğer 4 hat: 0 (limitlerinin altında)</li><li>Güç dengesi: Doğu 1.150, diğer bölgeler 2.880 TL/MWh</li></ul>`},
- fb:{html:`<p>Bu prototip şimdilik hazır cevaplarla çalışıyor, bu soruyu tanıyamadım. Şunlardan birini deneyebilirsin:</p>`+chips(['Yarın 19:00 için en ucuz üretim planını çıkar','Rüzgâr %30 düşük gelirse ne olur?','Doğu\'daki hidro neden tam kullanılmadı?','Talep %25 artarsa?','Gölge fiyatlar neler?'])}
+const POS = {
+  MAR: [.18, .16], EGE: [.34, .58], AKD: [.48, .78], ICA: [.56, .32],
+  KAR: [.74, .12], GDO: [.70, .66], DOG: [.90, .30],
 };
-const norm=t=>t.toLocaleLowerCase('tr').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/ı/g,'i');
-const intent=t=>{const x=norm(t),has=(...w)=>w.some(k=>x.includes(k));
- if(has('bastan','yeni sohbet'))return 'reset';
- if(has('secenek 1','talep tarafi','katilim'))return 'r1';
- if(has('secenek 2','soguk yedek'))return 'r2';
- if(has('hat')&&has('gevset','artir','asal','olmaz'))return 'hat';
- if(has('24 saat','tamami','tum gun'))return 'day';
- if(has('ruzgar'))return 'wind';
- if(has('neden','niye','niçin','nicin'))return 'why';
- if(has('golge','dual'))return 'shadow';
- if(has('talep')&&has('%','artar','artis','yuzde'))return 'inf';
- if(has('19','puant','yarin','plan','coz','dagitim'))return 'base';
- if(has('maliyet','en aza','minimize','optimize'))return 'clar';
- return 'fb'};
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const reply=async k=>{const a=A[k];busy=true;
- const ty=document.createElement('div');ty.className='typing';ty.textContent=a.pipe!==undefined?'Model kuruluyor ve çözülüyor…':'Yazıyor…';log.appendChild(ty);log.scrollTop=log.scrollHeight;
- if(a.pipe){const d=add('a',steps(PIPE,0));ty.remove();for(let i=1;i<=4;i++){await sleep(380);d.innerHTML=steps(PIPE,i)}d.innerHTML+=a.html;}
- else{await sleep(a.pipe===0?900:550);ty.remove();add('a',a.html)}
- if(a.asm)a.asm.forEach(s=>{if(!asm.includes(s))asm.push(s)});
- if(a.sc){cur=a.sc;side()}
- log.scrollTop=log.scrollHeight;busy=false};
-const ask=t=>{if(busy||!t.trim())return;add('u',t.replace(/</g,'&lt;'));const k=intent(t);if(k==='reset'){start();return}reply(k)};
-const start=()=>{log.innerHTML='';cur='input';asm=[];side();add('a',A.hello.html)};
-log.addEventListener('click',e=>{const b=e.target.closest('.chip');if(b)ask(b.dataset.q)});
-$('f').addEventListener('submit',e=>{e.preventDefault();const v=$('q').value;$('q').value='';ask(v)});
-$('reset').addEventListener('click',start);
-start();
+const MAP_LABEL = {
+  EGE: "Ege", AKD: "Akdeniz", DOG: "Doğu", GDO: "Güneydoğu",
+  MAR: "Marmara", KAR: "Karadeniz", ICA: "İç Anadolu",
+};
+const PROMPTS = [
+  "Yarının 24 saati için en düşük maliyetli üretim planını çıkar.",
+  "17:00 ile 22:00 arasında talep yüzde 10 artarsa ne olur?",
+];
+
+const $ = id => document.getElementById(id);
+const log = $("log");
+const svg = $("map");
+const state = {
+  files: {demand: null, plant_state: null},
+  history: [],
+  review: null,
+  confirm: null,
+  result: null,
+  solvedReview: null,
+  solvedToken: "",
+  solvedStamp: "",
+  hour: 0,
+  plan: "baseline",
+  tab: "res",
+  busy: false,
+};
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[c]));
+const num = (n, d = 3) => Number(n).toLocaleString("tr-TR", {maximumFractionDigits: d});
+const money = (n, currency) => `${num(n, 2)} ${currency || "TRY"}`;
+const hourLabel = h => `${Number(h)}:00–${Number(h) + 1}:00`;
+const regionName = code => REGION_NAMES[code] || String(code);
+const clip = s => {
+  const t = String(s ?? "").trim();
+  return t.length > 4000 ? t.slice(0, 3997) + "…" : t;
+};
+const fileStamp = () => ["demand", "plant_state"].map(key => {
+  const file = state.files[key];
+  return file ? [file.name, file.size, file.lastModified].join(":") : "";
+}).join("|");
+
+function at(map, hour) {
+  if (!map) return undefined;
+  return map[hour] ?? map[String(hour)];
+}
+function planningInput() {
+  return state.review?.planning_input || null;
+}
+function activeEvidence() {
+  if (!showEvidence()) return null;
+  if (state.plan === "alternative" && state.result.alternative) return state.result.alternative;
+  return state.result.baseline || null;
+}
+function filesReady() {
+  return !!(state.files.demand && state.files.plant_state);
+}
+function showEvidence() {
+  return !!(state.result && state.review && state.review.review_token === state.solvedToken);
+}
+function inSync() {
+  return showEvidence() && fileStamp() === state.solvedStamp;
+}
+function disarmConfirm() {
+  document.querySelectorAll("[data-confirm]").forEach(button => { button.disabled = true; });
+}
+
+function demandRow(pi, hour) {
+  return at(pi?.demand_mw_by_region_by_hour, hour) || {};
+}
+function totalDemand(pi, hour) {
+  const value = at(pi?.demand_mw_by_hour, hour);
+  return value == null ? null : Number(value);
+}
+function regionsOf(pi) {
+  const found = new Set();
+  const byRegion = pi?.demand_mw_by_region_by_hour || {};
+  Object.values(byRegion).forEach(row => Object.keys(row || {}).forEach(code => found.add(code)));
+  return [...found];
+}
+function generationAt(ev, hour) {
+  return (ev?.generation || []).filter(row => Number(row.hour) === Number(hour));
+}
+function generationByRegion(ev, hour) {
+  const totals = {};
+  generationAt(ev, hour).forEach(row => {
+    totals[row.region_code] = (totals[row.region_code] || 0) + Number(row.output_mw);
+  });
+  return totals;
+}
+function generationTotal(ev, hour) {
+  return generationAt(ev, hour).reduce((sum, row) => sum + Number(row.output_mw), 0);
+}
+function unservedAt(ev, hour) {
+  return (ev?.unserved || []).filter(row => Number(row.hour) === Number(hour));
+}
+function unservedTotal(ev, hour) {
+  return unservedAt(ev, hour).reduce((sum, row) => sum + Number(row.unserved_mw), 0);
+}
+function pricesAt(ev, hour) {
+  return (ev?.prices || []).filter(row => Number(row.hour) === Number(hour));
+}
+function rampsAt(ev, hour) {
+  return (ev?.binding_ramps || []).filter(row => Number(row.hour) === Number(hour));
+}
+function flowsAt(ev, hour) {
+  return (ev?.flows || []).filter(row => Number(row.hour) === Number(hour));
+}
+function dailyDemand(pi) {
+  let total = 0;
+  for (let hour = 0; hour < 24; hour += 1) {
+    const value = totalDemand(pi, hour);
+    if (value == null) return null;
+    total += value;
+  }
+  return total;
+}
+function peakHour(pi) {
+  let best = 0;
+  let bestValue = -1;
+  for (let hour = 0; hour < 24; hour += 1) {
+    const value = totalDemand(pi, hour);
+    if (value != null && value > bestValue) {
+      best = hour;
+      bestValue = value;
+    }
+  }
+  return best;
+}
+
+function scenarioFacts(scenario) {
+  if (!scenario) return ["Temel plan. Senaryo değişikliği yok."];
+  const span = `${hourLabel(scenario.start_hour).slice(0, 5)}–${scenario.end_hour_exclusive}:00`;
+  if (scenario.kind === "what_if") {
+    const scope = scenario.region_code ? regionName(scenario.region_code) : "tüm sistem";
+    return [`What-if: ${scope} talebi %${num(scenario.demand_change_percent, 3)} (${span}).`];
+  }
+  if (scenario.kind === "why_not") {
+    return [`Why-not: ${scenario.plant_id} için alt sınır ${num(scenario.minimum_output_mw)} MW (${span}).`];
+  }
+  if (scenario.kind === "repair") {
+    return [`Onarım: karşılanamayan talep cezası ${num(scenario.shortfall_penalty_per_mwh, 2)} / MWh (${span}).`];
+  }
+  return [`Senaryo türü: ${scenario.kind}.`];
+}
+
+function statusWord(status) {
+  return {optimal: "optimal", infeasible: "çözüm yok", unbounded: "sınırsız"}[status] || status || "bilinmiyor";
+}
+function stateWord(value) {
+  return {at_max: "üst sınır", at_min: "alt sınır", marginal: "marjinal", unavailable: "devre dışı"}[value] || value;
+}
+function paragraphs(text) {
+  return esc(text).split(/\n{2,}/).map(part => `<p>${part.replace(/\n/g, "<br>")}</p>`).join("");
+}
+
+function addHtml(cls, html) {
+  const node = document.createElement("div");
+  node.className = "m " + cls;
+  node.innerHTML = html;
+  log.appendChild(node);
+  stick(node);
+  return node;
+}
+function addText(cls, text) {
+  const node = document.createElement("div");
+  node.className = "m " + cls;
+  node.textContent = text;
+  log.appendChild(node);
+  stick(node);
+  return node;
+}
+function stick(node) {
+  if (log.children.length <= 1) log.scrollTop = 0;
+  else node.scrollIntoView({block: "end"});
+}
+function chips(labels) {
+  return `<div class="chips">${labels.map(label =>
+    `<button class="chip" type="button" data-q="${esc(label)}">${esc(label)}</button>`).join("")}</div>`;
+}
+function steps(items) {
+  return `<div class="steps">${items.map(item =>
+    `<span class="st${item.on ? " on" : ""}${item.bad ? " bad" : ""}">${item.on && !item.bad ? "✓ " : ""}${esc(item.label)}</span>`
+  ).join("")}</div>`;
+}
+
+function renderFiles() {
+  $("pick-demand").textContent = state.files.demand ? state.files.demand.name : "Talep CSV";
+  $("pick-state").textContent = state.files.plant_state ? state.files.plant_state.name : "Santral durumu CSV";
+}
+function setPill() {
+  const pill = $("pill");
+  if (state.busy) pill.textContent = "Çalışıyor";
+  else if (state.confirm) pill.textContent = "Onay bekliyor";
+  else if (showEvidence()) pill.textContent = statusWord(activeEvidence()?.status);
+  else if (filesReady()) pill.textContent = "Sohbete hazır";
+  else pill.textContent = "Girdi bekleniyor";
+}
+function setBusy(busy) {
+  state.busy = busy;
+  $("send").disabled = busy;
+  $("q").disabled = busy;
+  $("sample").disabled = busy;
+  setPill();
+}
+
+function rememberPair(userText, assistantText) {
+  const user = clip(userText);
+  const assistant = clip(assistantText);
+  if (!user || !assistant) return;
+  state.history.push({role: "user", content: user}, {role: "assistant", content: assistant});
+  if (state.history.length > 20) state.history = state.history.slice(-20);
+}
+
+function kpi(label, value, tone) {
+  return `<div class="kpi${tone ? " " + tone : ""}"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`;
+}
+
+function renderKpis() {
+  const pi = planningInput();
+  const ev = activeEvidence();
+  const summary = ev?.summary;
+  if (summary) {
+    const price = summary.highest_price;
+    const verified = ev.verification?.verified === true;
+    $("kpis").innerHTML = [
+      kpi("Toplam maliyet", money(summary.total_cost, ev.currency)),
+      kpi("Durum", verified ? `${statusWord(ev.status)} · doğrulandı` : statusWord(ev.status), ev.status === "optimal" ? "ok" : "bad"),
+      kpi("En yüksek fiyat", price ? `${num(price.price_per_mwh, 2)} ${ev.currency || ""}/MWh` : "—"),
+      kpi(summary.unserved_mwh ? "Karşılanamayan" : "Çözücü",
+        summary.unserved_mwh ? `${num(summary.unserved_mwh)} MWh` : `${num(ev.solver?.time_ms, 2)} ms`,
+        summary.unserved_mwh ? "bad" : ""),
+    ].join("");
+    return;
+  }
+  if (ev) {
+    $("kpis").innerHTML = [
+      kpi("Durum", statusWord(ev.status), "bad"),
+      kpi("Mod", ev.mode || "—"),
+      kpi("Ağ", ev.network || "—"),
+      kpi("Çözücü", ev.solver ? `${num(ev.solver.time_ms, 2)} ms` : "—"),
+    ].join("");
+    return;
+  }
+  if (pi) {
+    const energy = dailyDemand(pi);
+    $("kpis").innerHTML = [
+      kpi("Günlük talep", energy == null ? "—" : `${num(energy, 1)} MWh`),
+      kpi("Santral", String(pi.plants?.length || 0)),
+      kpi("Bölge", String(regionsOf(pi).length)),
+      kpi("Durum", "Onay bekliyor"),
+    ].join("");
+    return;
+  }
+  $("kpis").innerHTML = [
+    kpi("Talep", filesReady() ? "yüklendi" : "CSV yok"),
+    kpi("Santral durumu", state.files.plant_state ? "yüklendi" : "CSV yok"),
+    kpi("Ufuk", "24 saat"),
+    kpi("Durum", "Çözülmedi"),
+  ].join("");
+}
+
+function renderBanner() {
+  const banner = $("banner");
+  const messages = [];
+  if (showEvidence() && fileStamp() !== state.solvedStamp) {
+    messages.push("Dosyalar değişti. Grafikteki çözüm önceki dosyalarla üretildi.");
+  } else if (state.confirm && state.result) {
+    messages.push("Talep yeni incelemeden. Üretim, onaydan sonra görünür.");
+  }
+  const scenario = state.review?.scenario_request;
+  if (inSync() && state.plan === "alternative" && scenario?.kind === "what_if") {
+    messages.push("Talep çubukları onaylanan temel girdidir. Alternatif üretim, sunucunun yüzde değişimini uyguladığı plandandır. Değişen talep serisi yanıtta yok.");
+  }
+  banner.hidden = messages.length === 0;
+  banner.textContent = messages.join(" ");
+}
+
+function renderPlanToggle() {
+  const host = $("plantog");
+  const alternative = showEvidence() ? state.result?.alternative : null;
+  if (!alternative) {
+    host.innerHTML = "";
+    return;
+  }
+  host.innerHTML = ["baseline", "alternative"].map(plan => {
+    const label = plan === "baseline" ? "Temel plan" : "Alternatif";
+    const pressed = state.plan === plan;
+    return `<button type="button" data-plan="${plan}" aria-pressed="${pressed}">${label}</button>`;
+  }).join("");
+}
+
+function renderLegend(ev, hasFlows) {
+  const items = [`<span><i style="background:var(--blue)"></i>Talep</span>`];
+  if (ev?.generation) items.push(`<span><i style="background:var(--ink)"></i>Üretim</span>`);
+  if (hasFlows) items.push(`<span><i style="background:var(--mag)"></i>Bağlayıcı hat</span>`);
+  else if ((ev?.unserved || []).length) items.push(`<span><i style="background:var(--mag)"></i>Karşılanamayan</span>`);
+  $("legend").innerHTML = items.join("");
+}
+
+function lineEnds(flows) {
+  const ends = new Map();
+  (flows || []).forEach(flow => {
+    const parts = String(flow.direction || "").split("->");
+    if (parts.length === 2 && parts[0] && parts[1]) ends.set(flow.line_id, parts);
+  });
+  return ends;
+}
+
+function draw() {
+  const W = svg.clientWidth;
+  const H = svg.clientHeight;
+  if (W < 40 || H < 40) return;
+  const pi = planningInput();
+  const ev = activeEvidence();
+  const narrow = W < 520;
+  if (!pi) {
+    svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--mute)" font-size="15">Onaylanan talep ve çözüm burada görünür.</text>`;
+    renderLegend(null, false);
+    return;
+  }
+  const codes = regionsOf(pi);
+  const mapH = H * 0.56;
+  const chartTop = H * 0.62;
+  const hour = state.hour;
+  const demand = demandRow(pi, hour);
+  const generated = ev ? generationByRegion(ev, hour) : {};
+  const regionalPrices = ev ? pricesAt(ev, hour).filter(row => row.node !== "SYSTEM") : [];
+  const priceByNode = Object.fromEntries(regionalPrices.map(row => [row.node, row.price_per_mwh]));
+  const ends = lineEnds(ev?.flows);
+  const selectedFlows = flowsAt(ev, hour);
+  const flowByLine = Object.fromEntries(selectedFlows.map(flow => [flow.line_id, flow]));
+  const pos = {};
+  codes.forEach((code, index) => {
+    const known = POS[code];
+    pos[code] = known
+      ? [46 + known[0] * (W - 92), 36 + known[1] * (mapH - 78)]
+      : [46 + (codes.length <= 1 ? 0.5 : index / (codes.length - 1)) * (W - 92), mapH * 0.45];
+  });
+
+  let html = `<defs>${[["B", "var(--blue)"], ["M", "var(--mag)"]].map(([id, color]) =>
+    `<marker id="ar${id}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="${color}"/></marker>`
+  ).join("")}</defs>`;
+
+  ends.forEach((pair, lineId) => {
+    const flow = flowByLine[lineId];
+    if (!flow || !pos[pair[0]] || !pos[pair[1]]) return;
+    let [a, b] = pair;
+    const direction = String(flow.direction || "");
+    if (direction && direction !== `${a}->${b}` && direction === `${b}->${a}`) [a, b] = [b, a];
+    const [x1, y1] = pos[a];
+    const [x2, y2] = pos[b];
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    const cap = Number(flow.capacity_mw) || 0;
+    const mw = Number(flow.flow_mw) || 0;
+    const bind = !!flow.congested;
+    const color = bind ? "var(--mag)" : "var(--blue)";
+    const width = cap > 0 ? 2 + 8 * Math.min(1, mw / cap) : 2;
+    const moving = mw > 0 && direction;
+    html += `<line x1="${x1 + ux * 28}" y1="${y1 + uy * 28}" x2="${x2 - ux * 32}" y2="${y2 - uy * 32}" stroke="${color}" stroke-width="${width.toFixed(1)}" stroke-opacity="${moving ? .9 : .3}" ${moving ? `marker-end="url(#ar${bind ? "M" : "B"})"` : ""} stroke-linecap="round"/>`;
+    const nx = -uy;
+    const ny = ux;
+    const sg = ny > 0 ? -1 : 1;
+    const label = `${num(mw, 1)} / ${num(cap, 1)}${narrow ? "" : " MW"}`;
+    html += `<text x="${(x1 + x2) / 2 + nx * 14 * sg}" y="${(y1 + y2) / 2 + ny * 14 * sg}" text-anchor="middle" font-size="12" fill="${bind ? "var(--mag)" : "var(--mute)"}" font-weight="${bind ? 600 : 400}">${esc(label)}</text>`;
+  });
+
+  codes.forEach(code => {
+    const [x, y] = pos[code];
+    const gen = generated[code];
+    const dem = demand[code] == null ? null : Number(demand[code]);
+    const circle = gen != null ? num(gen, 1) : dem == null ? "—" : num(dem, 1);
+    const title = `${regionName(code)} talep ${dem == null ? "—" : num(dem, 1)} MW${gen == null ? "" : `, üretim ${num(gen, 1)} MW`}`;
+    html += `<g><title>${esc(title)}</title><circle cx="${x}" cy="${y}" r="22" fill="var(--bg)" stroke="var(--blue)" stroke-width="2.5"/>`;
+    html += `<text x="${x}" y="${y + 4}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">${esc(circle)}</text></g>`;
+    const labelBelow = y > mapH * 0.58 || y < 62;
+    const nameY = labelBelow ? y + 34 : y - 30;
+    const subY = labelBelow ? nameY + 13 : nameY - 13;
+    const name = MAP_LABEL[code] || regionName(code);
+    html += `<text x="${x}" y="${nameY}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">${esc(name)}</text>`;
+    const detail = priceByNode[code] != null
+      ? `${num(priceByNode[code], 0)} ${ev.currency || ""}`
+      : gen != null && dem != null ? `talep ${num(dem, 0)}` : "";
+    if (detail) html += `<text x="${x}" y="${subY}" text-anchor="middle" font-size="11" fill="var(--mute)">${esc(detail)}</text>`;
+  });
+
+  const demands = Array.from({length: 24}, (_, h) => totalDemand(pi, h) || 0);
+  const gens = Array.from({length: 24}, (_, h) => ev ? generationTotal(ev, h) : 0);
+  const gaps = Array.from({length: 24}, (_, h) => ev ? unservedTotal(ev, h) : 0);
+  const maxV = Math.max(1, ...demands, ...gens);
+  const padL = 8;
+  const padR = 8;
+  const base = H - 16;
+  const plotH = Math.max(20, base - chartTop - 16);
+  const plotW = W - padL - padR;
+  demands.forEach((value, h) => {
+    const slot = plotW / 24;
+    const x = padL + h * slot;
+    const barH = value / maxV * plotH;
+    const selected = h === Number(hour);
+    const gap = gaps[h] > 0.001;
+    html += `<rect x="${x + slot * 0.18}" y="${base - 14 - barH}" width="${slot * 0.64}" height="${barH}" fill="${gap ? "var(--mag)" : "var(--blue)"}" opacity="${selected ? 0.95 : 0.35}" rx="2"/>`;
+    html += `<rect data-hour="${h}" x="${x}" y="${chartTop}" width="${slot}" height="${plotH + 16}" fill="transparent"><title>${esc(hourLabel(h))} talep ${esc(num(value, 1))} MW</title></rect>`;
+  });
+  if (ev?.generation) {
+    const points = gens.map((value, h) => {
+      const slot = plotW / 24;
+      const x = padL + (h + 0.5) * slot;
+      const y = base - 14 - value / maxV * plotH;
+      return `${x},${y}`;
+    }).join(" ");
+    html += `<polyline points="${points}" fill="none" stroke="var(--ink)" stroke-width="2" stroke-dasharray="${inSync() ? "0" : "4 3"}" stroke-linejoin="round"/>`;
+  }
+  [0, 6, 12, 18].forEach(h => {
+    const x = padL + (h + 0.5) * plotW / 24;
+    html += `<text x="${x}" y="${H - 2}" text-anchor="middle" font-size="11" fill="var(--mute)" stroke-width="3">${h}</text>`;
+  });
+  svg.innerHTML = html;
+  renderLegend(ev, ends.size > 0);
+}
+
+function plantTable(ev, hour) {
+  const rows = generationAt(ev, hour);
+  if (!rows.length) return "";
+  const ramps = new Set(rampsAt(ev, hour).map(row => row.plant_id));
+  const body = rows.map(row => {
+    const binding = row.state === "at_max" || row.state === "at_min" || ramps.has(row.plant_id);
+    return `<tr><td>${esc(row.plant_id)}</td><td>${esc(regionName(row.region_code))}</td><td>${esc(num(row.output_mw))}</td><td><span class="tag${binding ? " bind" : ""}">${esc(stateWord(row.state))}</span></td><td>${esc(num(row.cost_per_mwh, 2))}</td><td>${esc(num(row.reduced_cost))}</td></tr>`;
+  }).join("");
+  return `<h3 class="sec">${esc(hourLabel(hour))} santral üretimi</h3><div class="scroll"><table><thead><tr><th>Santral</th><th>Bölge</th><th>Üretim (MW)</th><th>Durum</th><th>Maliyet</th><th>İndirgenmiş maliyet</th></tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+function hourlyTable(pi, ev) {
+  if (!pi) return "";
+  const body = Array.from({length: 24}, (_, hour) => {
+    const demand = totalDemand(pi, hour);
+    const gen = ev?.generation ? generationTotal(ev, hour) : null;
+    const gap = ev ? unservedTotal(ev, hour) : 0;
+    const prices = ev ? pricesAt(ev, hour) : [];
+    const price = prices.length === 1 ? num(prices[0].price_per_mwh, 2) : prices.length ? "bölgesel" : "—";
+    const selected = hour === Number(state.hour) ? ` style="background:color-mix(in srgb,var(--mag) 8%,transparent)"` : "";
+    return `<tr${selected}><td>${esc(hourLabel(hour))}</td><td>${demand == null ? "—" : esc(num(demand, 1))}</td><td>${gen == null ? "—" : esc(num(gen, 1))}</td><td>${esc(price)}</td><td class="${gap > 0.001 ? "neg" : ""}">${gap > 0.001 ? esc(num(gap)) : "—"}</td></tr>`;
+  }).join("");
+  return `<div class="scroll"><table><thead><tr><th>Saat</th><th>Onaylanan talep (MW)</th><th>Üretim (MW)</th><th>Fiyat</th><th>Açık (MW)</th></tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+function resultPane() {
+  const pi = planningInput();
+  const ev = activeEvidence();
+  if (!pi && !ev) return `<p class="note">Sonuç, talep ve santral dosyaları gönderilip inceleme onaylandıktan sonra görünür.</p>`;
+  let html = "";
+  if (ev?.hint) html += `<p>${esc(ev.hint)}</p>`;
+  (ev?.warnings || []).forEach(warning => { html += `<p class="note">${esc(warning)}</p>`; });
+  if (ev?.verification) {
+    const check = ev.verification;
+    html += `<p class="note">Doğrulama ${check.verified ? "geçti" : "geçmedi"}. Göreli dualite aralığı ${esc(String(check.relative_duality_gap))}. Satır ihlali ${esc(String(check.max_row_violation))}, sınır ihlali ${esc(String(check.max_bound_violation))}.</p>`;
+  }
+  html += hourlyTable(pi, ev);
+  if (ev) html += plantTable(ev, state.hour);
+  const ramps = ev ? rampsAt(ev, state.hour) : [];
+  if (ramps.length) {
+    html += `<h3 class="sec">Bağlayıcı rampalar</h3><div class="scroll"><table><thead><tr><th>Santral</th><th>Yön</th><th>Değer / MW</th></tr></thead><tbody>${ramps.map(row =>
+      `<tr><td>${esc(row.plant_id)}</td><td>${esc(row.side === "up" ? "artış" : row.side === "down" ? "azalış" : row.side)}</td><td>${esc(num(row.value_per_mw))}</td></tr>`
+    ).join("")}</tbody></table></div>`;
+  }
+  const flows = ev ? flowsAt(ev, state.hour).filter(row => row.congested || Number(row.flow_mw) > 0) : [];
+  if (flows.length) {
+    html += `<h3 class="sec">Hat akışları</h3><div class="scroll"><table><thead><tr><th>Hat</th><th>Yön</th><th>Akış (MW)</th><th>Kapasite</th><th>Gölge fiyat</th></tr></thead><tbody>${flows.map(row =>
+      `<tr><td>${esc(row.line_id)}</td><td>${esc(row.direction || "—")}</td><td class="${row.congested ? "neg" : ""}">${esc(num(row.flow_mw))}</td><td>${esc(num(row.capacity_mw, 1))}</td><td>${esc(num(row.shadow_price))}</td></tr>`
+    ).join("")}</tbody></table></div>`;
+  }
+  const gaps = ev ? unservedAt(ev, state.hour) : [];
+  if (gaps.length) {
+    html += `<h3 class="sec">Karşılanamayan talep</h3><div class="scroll"><table><thead><tr><th>Düğüm</th><th>MW</th></tr></thead><tbody>${gaps.map(row =>
+      `<tr><td>${esc(row.node)}</td><td class="neg">${esc(num(row.unserved_mw))}</td></tr>`
+    ).join("")}</tbody></table></div>`;
+  }
+  return html;
+}
+
+function comparisonPane() {
+  const comparison = state.result?.comparison;
+  if (!showEvidence()) return `<p class="note">Karşılaştırma, what-if veya why-not isteği onaylanıp çözüldüğünde dolar. Onarım tek esnek plan döndürür.</p>`;
+  if (!comparison) return `<p class="note">Bu çözümde ikinci plan yok. Temel plan ve onarım tek sonuç döndürür. What-if ve why-not temel planın yanında bir alternatif üretir.</p>`;
+  const currency = state.result.baseline?.currency || state.result.alternative?.currency || "";
+  const delta = comparison.cost_difference;
+  let html = `<div class="scroll"><table><thead><tr><th></th><th>Maliyet</th></tr></thead><tbody>
+    <tr><td>Temel plan</td><td>${comparison.baseline_total_cost == null ? "—" : esc(money(comparison.baseline_total_cost, currency))}</td></tr>
+    <tr><td>Alternatif</td><td>${comparison.alternative_total_cost == null ? "—" : esc(money(comparison.alternative_total_cost, currency))}</td></tr>
+    <tr><td>Fark (alternatif − temel)</td><td class="${delta > 0 ? "neg" : delta < 0 ? "ok" : ""}">${delta == null ? "—" : esc(money(delta, currency))}</td></tr>
+  </tbody></table></div>`;
+  const energy = comparison.energy_mwh_difference_by_plant || {};
+  const plants = Object.keys(energy);
+  if (plants.length) {
+    html += `<h3 class="sec">Santral enerjisi farkı (MWh)</h3><div class="scroll"><table><thead><tr><th>Santral</th><th>Alternatif − temel</th></tr></thead><tbody>${plants.map(id => {
+      const value = energy[id];
+      return `<tr><td>${esc(id)}</td><td>${value > 0 ? "+" : ""}${esc(num(value))}</td></tr>`;
+    }).join("")}</tbody></table></div>`;
+  }
+  html += `<p class="note">Temel durum: ${esc(statusWord(state.result.baseline?.status))}. Alternatif durum: ${esc(statusWord(state.result.alternative?.status))}.</p>`;
+  return html;
+}
+
+function modelPane() {
+  const pi = planningInput();
+  const ev = activeEvidence();
+  if (!pi && !ev) return `<p class="note">Model, sunucu incelemeyi hazırlayınca burada açılır. Varsayımlar yüklenen dosyalardan ve onaylanan senaryodan gelir.</p>`;
+  const scenario = state.review?.scenario_request;
+  const facts = scenarioFacts(scenario);
+  let html = `<dl class="mod"><dt>Karar</dt><dd><code>p[santral, saat]</code> üretimi (MW). Amaç, saatlik değişken maliyet toplamını küçültür. Aralık 1 saattir.</dd>`;
+  html += `<dt>Onaylanan istek</dt><dd>${facts.map(esc).join("<br>")}</dd>`;
+  if (ev) {
+    html += `<dt>Çözülen ağ ve mod</dt><dd>${esc(ev.network || "—")} · ${esc(ev.mode || "—")} · ${esc(ev.currency || pi?.currency || "")}</dd>`;
+    if (ev.solver) html += `<dt>Çözücü</dt><dd>${esc(ev.solver.name || "")} · ${esc(num(ev.solver.time_ms, 2))} ms · ${esc(String(ev.solver.iterations ?? ""))} iterasyon</dd>`;
+  } else if (pi) {
+    html += `<dt>Para birimi</dt><dd>${esc(pi.currency || "TRY")}. Mod ve ağ, çözüm kanıtında yazılır.</dd>`;
+  }
+  const provenance = pi?.provenance || ev?.provenance;
+  if (provenance) {
+    const initials = provenance.initial_output_mw || {};
+    const fromChat = Object.entries(initials).filter(([, source]) => source === "conversation");
+    html += `<dt>Kaynak</dt><dd>Talep: ${esc(provenance.demand || "—")}. Santral sınırları: ${esc(provenance.plants || "—")}. Kullanılabilirlik: ${esc(provenance.availability || "—")}.`;
+    html += fromChat.length
+      ? ` Konuşmadan gelen başlangıç üretimi: ${fromChat.map(([id]) => esc(id)).join(", ")}.`
+      : " Başlangıç üretimleri santral durumu dosyasından.";
+    html += `</dd>`;
+  }
+  html += `</dl>`;
+  if (pi?.plants?.length) {
+    const source = pi.provenance?.initial_output_mw || {};
+    html += `<h3 class="sec">Santraller</h3><div class="scroll"><table><thead><tr><th>Santral</th><th>Bölge</th><th>Açık</th><th>Başlangıç</th><th>Alt</th><th>Üst</th><th>Rampa yukarı</th><th>Rampa aşağı</th><th>Maliyet</th></tr></thead><tbody>${pi.plants.map(plant =>
+      `<tr><td>${esc(plant.plant_id)}</td><td>${esc(regionName(plant.region_code))}</td><td>${plant.available ? "1" : "0"}</td><td>${plant.initial_output_mw == null ? "—" : esc(num(plant.initial_output_mw))}${source[plant.plant_id] === "conversation" ? " *" : ""}</td><td>${esc(num(plant.p_min_mw, 1))}</td><td>${esc(num(plant.p_max_mw, 1))}</td><td>${esc(num(plant.ramp_up_mw_per_h, 1))}</td><td>${esc(num(plant.ramp_down_mw_per_h, 1))}</td><td>${esc(num(plant.cost_per_mwh, 2))}</td></tr>`
+    ).join("")}</tbody></table></div>`;
+    html += `<p class="note">Yıldız, başlangıç üretiminin konuşmadan geldiğini gösterir.</p>`;
+  }
+  if (scenario) html += `<h3 class="sec">Senaryo isteği</h3><pre class="ev">${esc(JSON.stringify(scenario, null, 2))}</pre>`;
+  return html;
+}
+
+function evidencePane() {
+  const ev = activeEvidence();
+  if (!ev) return `<p class="note">Kanıt nesnesi çözümden sonra görünür. Açıklamadaki her sayı bu kayıttaki bir alana bağlanır.</p>`;
+  let html = `<p class="note">Seçili kayıt: ${state.plan === "alternative" && state.result?.alternative ? "alternatif" : "temel plan"}. Açıklamalar bu nesnenin dışına çıkmamalı.</p>`;
+  html += `<pre class="ev">${esc(JSON.stringify(ev, null, 2))}</pre>`;
+  if (state.result?.comparison) {
+    html += `<h3 class="sec">Karşılaştırma kaydı</h3><pre class="ev">${esc(JSON.stringify(state.result.comparison, null, 2))}</pre>`;
+  }
+  return html;
+}
+
+function renderPane() {
+  const panes = {res: resultPane, cmp: comparisonPane, mod: modelPane, ev: evidencePane};
+  $("pane").innerHTML = (panes[state.tab] || resultPane)();
+}
+
+function renderSide() {
+  const pi = planningInput();
+  $("hour").disabled = !pi;
+  $("hour").value = String(state.hour);
+  $("hourlabel").textContent = hourLabel(state.hour);
+  const scenario = state.review?.scenario_request;
+  const title = pi ? scenarioFacts(scenario)[0].replace(/\.$/, "") : "Talep ve plan";
+  $("maptitle").textContent = title;
+  renderKpis();
+  renderBanner();
+  renderPlanToggle();
+  renderPane();
+  draw();
+  setPill();
+}
+
+function reviewCard(data) {
+  const pi = data.planning_input;
+  const lines = scenarioFacts(data.scenario_request);
+  lines.push(`${pi.plants.length} santral, ${regionsOf(pi).length} bölge, saat 0–24, ${pi.currency}.`);
+  const source = pi.provenance?.initial_output_mw || {};
+  const spoken = pi.plants.filter(plant => source[plant.plant_id] === "conversation");
+  if (spoken.length) {
+    lines.push(`Konuşmadan yazılan başlangıç: ${spoken.map(plant => `${plant.plant_id} ${num(plant.initial_output_mw)} MW`).join(", ")}.`);
+  } else {
+    lines.push("Başlangıç üretimleri santral durumu dosyasından.");
+  }
+  lines.push("Onay 15 dakika geçerlidir. Onay, bu incelemedeki değerleri çözer.");
+  return `<div class="card"><ul>${lines.map(line => `<li>${esc(line)}</li>`).join("")}</ul>
+    <div class="chips"><button class="chip primary" type="button" data-confirm="1">Onayla ve çöz</button></div></div>`;
+}
+
+function factLines(result) {
+  const baseline = result.baseline || {};
+  const lines = [`Temel plan: ${statusWord(baseline.status)}.`];
+  const summary = baseline.summary;
+  if (summary) {
+    lines.push(`Toplam maliyet ${money(summary.total_cost, baseline.currency)}.`);
+    if (summary.highest_price) {
+      const price = summary.highest_price;
+      lines.push(`En yüksek fiyat ${num(price.price_per_mwh, 2)} ${baseline.currency}/MWh (${price.node}, ${hourLabel(price.hour)}).`);
+    }
+    if (summary.binding_ramp_limits) lines.push(`Bağlayıcı rampa kısıtı: ${summary.binding_ramp_limits}.`);
+    if (summary.congested_line_hours) lines.push(`Tıkanan hat-saat: ${summary.congested_line_hours}.`);
+    if (summary.unserved_mwh) lines.push(`Karşılanamayan enerji: ${num(summary.unserved_mwh)} MWh.`);
+  }
+  if (baseline.verification) {
+    lines.push(`Doğrulama ${baseline.verification.verified ? "geçti" : "geçmedi"}. Göreli dualite aralığı ${baseline.verification.relative_duality_gap}.`);
+  }
+  if (baseline.hint) lines.push(baseline.hint);
+  if (result.alternative) {
+    lines.push(`Alternatif: ${statusWord(result.alternative.status)}.`);
+    const delta = result.comparison?.cost_difference;
+    if (delta != null) lines.push(`Maliyet farkı (alternatif − temel): ${money(delta, baseline.currency)}.`);
+  }
+  lines.push("Ayrıntı sağdaki kanıt kaydındadır.");
+  return lines;
+}
+
+function resultSteps(result) {
+  const baseline = result.baseline || {};
+  const verified = baseline.verification?.verified === true;
+  const infeasible = baseline.status === "infeasible";
+  return steps([
+    {label: "Girdi", on: true},
+    {label: "Netleştirme", on: true},
+    {label: "Onay", on: true},
+    {label: "Çözüm", on: true},
+    infeasible
+      ? {label: "Çözüm yok", on: true, bad: true}
+      : {label: verified ? "Doğrulandı" : "Doğrulanmadı", on: verified, bad: !verified},
+  ]);
+}
+
+async function errorText(response) {
+  try {
+    const body = await response.json();
+    const detail = body?.detail;
+    const text = typeof detail === "string" ? detail : JSON.stringify(detail ?? body);
+    return `${response.status}: ${text}`;
+  } catch {
+    return `${response.status}: ${response.statusText}`;
+  }
+}
+
+function takeFile(input, key) {
+  const file = input.files && input.files[0];
+  input.value = "";
+  if (!file) return;
+  const hadConfirm = !!state.confirm;
+  state.files[key] = file;
+  state.confirm = null;
+  disarmConfirm();
+  state.review = state.solvedReview;
+  renderFiles();
+  renderSide();
+  if (hadConfirm) addText("sys", "Dosyalar değişti. Bekleyen onay iptal edildi. İsteği yeni dosyalarla yeniden gönder.");
+}
+
+async function loadSample() {
+  setBusy(true);
+  try {
+    const [demand, plant] = await Promise.all([
+      fetch(`${API}/examples/demand.csv`),
+      fetch(`${API}/examples/plant_state.csv`),
+    ]);
+    if (!demand.ok || !plant.ok) throw new Error(await errorText(demand.ok ? plant : demand));
+    const hadConfirm = !!state.confirm;
+    state.files.demand = new File([await demand.blob()], "demand.csv", {type: "text/csv"});
+    state.files.plant_state = new File([await plant.blob()], "plant_state.csv", {type: "text/csv"});
+    state.confirm = null;
+    disarmConfirm();
+    state.review = state.solvedReview;
+    renderFiles();
+    renderSide();
+    addText("sys", hadConfirm
+      ? "Örnek dosyalar yüklendi. Bekleyen onay iptal edildi."
+      : "Örnek talep ve santral durumu yüklendi.");
+  } catch (error) {
+    addText("sys", `Örnek veri alınamadı. ${error.message || error}`);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function dispatchMessage(text) {
+  if (!filesReady()) {
+    addText("sys", "Önce talep CSV dosyasını ve santral durumu CSV dosyasını yükle. Sütunlar: talep için hour, region_code, demand_mw; santral için plant_id, initial_output_mw, available.");
+    return;
+  }
+  if (state.history.length >= 20) {
+    addText("sys", "Sohbet 10 turu doldu. Yeni sohbet ile devam et.");
+    return;
+  }
+  const stamp = fileStamp();
+  const body = new FormData();
+  body.append("demand", state.files.demand, state.files.demand.name);
+  body.append("plant_state", state.files.plant_state, state.files.plant_state.name);
+  body.append("message", text);
+  body.append("history", JSON.stringify(state.history));
+  const pending = addText("typing", "İstek netleştiriliyor…");
+  pending.className = "typing";
+  setBusy(true);
+  try {
+    const response = await fetch(`${API}/dispatch`, {method: "POST", body});
+    pending.remove();
+    if (!response.ok) {
+      addText("sys", await errorText(response));
+      return;
+    }
+    const data = await response.json();
+    rememberPair(text, data.message || "");
+    if (data.status === "needs_confirmation" && data.review_token && data.planning_input) {
+      disarmConfirm();
+      state.review = data;
+      state.confirm = {token: data.review_token, stamp};
+      state.hour = peakHour(data.planning_input);
+      addHtml("a", steps([
+        {label: "Girdi", on: true},
+        {label: "Netleştirme", on: true},
+        {label: "Onay", on: false},
+        {label: "Çözüm", on: false},
+      ]) + paragraphs(data.message || "") + reviewCard(data));
+    } else {
+      disarmConfirm();
+      state.confirm = null;
+      state.review = state.solvedReview;
+      addHtml("a", paragraphs(data.message || "Yanıt metni boş."));
+    }
+    renderSide();
+  } catch (error) {
+    pending.remove();
+    addText("sys", `Sunucuya ulaşılamadı. ${error.message || error}`);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function confirmSolve(button) {
+  const review = state.review;
+  const confirm = state.confirm;
+  if (!confirm?.token || !review || state.busy) return;
+  if (fileStamp() !== confirm.stamp) {
+    addText("sys", "Dosyalar onaydan sonra değişti. İsteği yeniden gönder.");
+    return;
+  }
+  button.disabled = true;
+  const pending = addText("typing", "Onaylanan inceleme çözülüyor…");
+  pending.className = "typing";
+  setBusy(true);
+  try {
+    const response = await fetch(`${API}/dispatch/solve`, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({review_token: confirm.token}),
+    });
+    pending.remove();
+    if (!response.ok) {
+      button.disabled = false;
+      addText("sys", await errorText(response));
+      return;
+    }
+    const result = await response.json();
+    state.result = result;
+    state.solvedReview = review;
+    state.solvedToken = confirm.token;
+    state.solvedStamp = confirm.stamp;
+    state.confirm = null;
+    state.plan = "baseline";
+    state.tab = "res";
+    document.querySelectorAll(".tab").forEach(tab => tab.setAttribute("aria-selected", tab.id === "t-res"));
+    const lines = factLines(result);
+    rememberPair("Onaylıyorum.", lines.join(" "));
+    addText("u", "Onaylıyorum.");
+    addHtml("a", resultSteps(result) + `<ul>${lines.map(line => `<li>${esc(line)}</li>`).join("")}</ul>`);
+    renderSide();
+  } catch (error) {
+    pending.remove();
+    button.disabled = false;
+    addText("sys", `Sunucuya ulaşılamadı. ${error.message || error}`);
+  } finally {
+    setBusy(false);
+  }
+}
+
+function ask(text) {
+  const message = String(text || "").trim();
+  if (state.busy || !message) return;
+  addText("u", message);
+  $("q").value = "";
+  dispatchMessage(message);
+}
+
+function greet() {
+  addHtml("a", `<p>Talep ve santral durumu dosyalarını yükle, sonra planı günlük dille yaz. Sunucu yalnızca sonucu değiştiren soruları sorar ve çözmeden önce onay ister.</p><p>Desteklenen istekler: temel plan, talep yüzdesi (what-if), bir santral için alt üretim sınırı (why-not) ve açıkça verilmiş açık cezasıyla onarım.</p>${chips(PROMPTS)}`);
+}
+
+function resetChat() {
+  state.history = [];
+  state.review = null;
+  state.confirm = null;
+  state.result = null;
+  state.solvedReview = null;
+  state.solvedToken = "";
+  state.solvedStamp = "";
+  state.hour = 0;
+  state.plan = "baseline";
+  state.tab = "res";
+  document.querySelectorAll(".tab").forEach(tab => tab.setAttribute("aria-selected", tab.id === "t-res"));
+  log.innerHTML = "";
+  renderSide();
+  greet();
+}
+
+$("pick-demand").addEventListener("click", () => $("demand").click());
+$("pick-state").addEventListener("click", () => $("state").click());
+$("demand").addEventListener("change", () => takeFile($("demand"), "demand"));
+$("state").addEventListener("change", () => takeFile($("state"), "plant_state"));
+$("sample").addEventListener("click", loadSample);
+$("f").addEventListener("submit", event => {
+  event.preventDefault();
+  ask($("q").value);
+});
+$("reset").addEventListener("click", resetChat);
+log.addEventListener("click", event => {
+  const prompt = event.target.closest("[data-q]");
+  if (prompt) ask(prompt.dataset.q);
+  const confirm = event.target.closest("[data-confirm]");
+  if (confirm) confirmSolve(confirm);
+});
+document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => {
+  state.tab = tab.id.slice(2);
+  document.querySelectorAll(".tab").forEach(other => other.setAttribute("aria-selected", other === tab));
+  renderPane();
+}));
+$("plantog").addEventListener("click", event => {
+  const button = event.target.closest("[data-plan]");
+  if (!button) return;
+  state.plan = button.dataset.plan;
+  renderSide();
+});
+$("hour").addEventListener("input", () => {
+  state.hour = Number($("hour").value);
+  renderSide();
+});
+svg.addEventListener("click", event => {
+  const mark = event.target.closest("[data-hour]");
+  if (!mark) return;
+  state.hour = Number(mark.getAttribute("data-hour"));
+  renderSide();
+});
+new ResizeObserver(draw).observe(svg);
+resetChat();
+if (location.protocol === "file:") {
+  addText("sys", "Bu sayfayı sunucudan aç: python -m uvicorn backend.api:app ardından http://127.0.0.1:8000/");
+}
 }
 </script>
 </body>
