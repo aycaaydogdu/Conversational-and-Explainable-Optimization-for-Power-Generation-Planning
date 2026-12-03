@@ -1,1 +1,313 @@
-# CSV yükleme, netleştirme ve çözüm akışını yönetir
+"""ENS491 HTTP API. Run from the project root with uvicorn backend.api:app."""
+
+import base64
+import csv
+import hashlib
+import hmac
+import io
+import json
+import math
+import os
+import secrets
+import time
+from importlib import import_module
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel, TypeAdapter
+from starlette.concurrency import run_in_threadpool
+
+from .clarify import OpenAIConfigurationError, OpenAIResponseError, Turn, clarify
+
+app = FastAPI(title="ENS491 Dispatch API")
+SYSTEM_DATA = Path(os.environ.get(
+    "ENS491_SYSTEM_DATA", Path(__file__).resolve().parents[1] / "data" / "system"
+))
+HOURS = range(24)
+MAX_CSV_BYTES = 1_000_000
+PLANT_NUMBERS = (
+    "p_min_mw", "p_max_mw", "ramp_up_mw_per_h",
+    "ramp_down_mw_per_h", "cost_per_mwh",
+)
+
+
+def csv_rows(contents, name, required_columns):
+    try:
+        stream = io.StringIO(contents.decode("utf-8-sig"), newline="")
+        reader = csv.DictReader(stream, strict=True)
+        header = reader.fieldnames or []
+        if len(header) != len(set(header)) or not set(required_columns) <= set(header):
+            raise ValueError(f"{name}: required columns: {', '.join(required_columns)}")
+        for row in reader:
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError(f"{name}: invalid column count on line {reader.line_num}")
+            yield {key: value.strip() for key, value in row.items()}
+    except (UnicodeDecodeError, csv.Error) as exc:
+        raise ValueError(f"{name}: expected a valid UTF-8 CSV") from exc
+
+
+def index_rows(rows, field):
+    result = {}
+    for row in rows:
+        key = row[field]
+        if not key or key in result:
+            raise ValueError(f"Missing or duplicate {field}: {key!r}")
+        result[key] = row
+    return result
+
+
+def nonnegative_number(value, field):
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{field} must be a finite nonnegative number") from exc
+    if not math.isfinite(number) or number < 0:
+        raise ValueError(f"{field} must be a finite nonnegative number")
+    return number
+
+
+def system_data():
+    regions = index_rows(csv_rows(
+        (SYSTEM_DATA / "regions.csv").read_bytes(), "regions.csv", ("region_code",)
+    ), "region_code")
+    plants = index_rows(csv_rows(
+        (SYSTEM_DATA / "plants.csv").read_bytes(), "plants.csv",
+        ("plant_id", "region_code", *PLANT_NUMBERS),
+    ), "plant_id")
+    if not regions or not plants:
+        raise ValueError("The system CSVs must contain regions and plants")
+    for plant_id, plant in plants.items():
+        if plant["region_code"] not in regions:
+            raise ValueError(f"Unknown region for {plant_id}")
+        for field in PLANT_NUMBERS:
+            plant[field] = nonnegative_number(plant[field], f"{plant_id}.{field}")
+        if plant["p_min_mw"] > plant["p_max_mw"]:
+            raise ValueError(f"Minimum output exceeds maximum output for {plant_id}")
+    return regions, plants
+
+
+def demand_by_hour(contents, regions):
+    seen = set()
+    by_region = {hour: {} for hour in HOURS}
+    for row in csv_rows(contents, "demand.csv", ("hour", "region_code", "demand_mw")):
+        hour = int(row["hour"])
+        region = row["region_code"]
+        key = (hour, region)
+        if hour not in HOURS or region not in regions or key in seen:
+            raise ValueError(f"Invalid or duplicate demand entry: hour {hour}, region {region}")
+        seen.add(key)
+        by_region[hour][region] = nonnegative_number(row["demand_mw"], f"demand at {key}")
+    missing = {(hour, region) for hour in HOURS for region in regions} - seen
+    if missing:
+        hour, region = min(missing)
+        raise ValueError(f"Missing demand for hour {hour}, region {region}")
+    totals = {hour: sum(values.values()) for hour, values in by_region.items()}
+    if not all(math.isfinite(total) for total in totals.values()):
+        raise ValueError("Hourly demand totals must be finite")
+    return totals, by_region
+
+
+REVIEW_KEY = os.getenv("ENS491_REVIEW_SECRET", secrets.token_hex(32)).encode()
+REVIEW_TTL_SECONDS = 900
+CURRENCY = os.getenv("ENS491_COST_CURRENCY", "TRY")
+
+
+class ConfirmRequest(BaseModel):
+    review_token: str
+
+
+def read_plants(contents, plants):
+    rows = index_rows(csv_rows(
+        contents, "plant_state.csv", ("plant_id", "initial_output_mw", "available")
+    ), "plant_id")
+    if rows.keys() != plants.keys():
+        raise ValueError(
+            f"Missing plant IDs: {sorted(plants.keys() - rows.keys())}. "
+            f"Unknown plant IDs: {sorted(rows.keys() - plants.keys())}."
+        )
+    inputs = {}
+    for plant_id, row in rows.items():
+        if row["available"] not in {"0", "1"}:
+            raise ValueError(f"{plant_id}.available must be 0 or 1")
+        plant = {field: plants[plant_id][field]
+                 for field in ("plant_id", "region_code", *PLANT_NUMBERS)}
+        initial = row["initial_output_mw"]
+        plant["available"] = row["available"] == "1"
+        plant["initial_output_mw"] = validate_output(plant, initial) if initial else None
+        inputs[plant_id] = plant
+    return inputs
+
+
+def validate_output(plant, value):
+    field = f"{plant['plant_id']}.initial_output_mw"
+    output = nonnegative_number(value, field)
+    if output > plant["p_max_mw"]:
+        raise ValueError(f"{field} exceeds p_max_mw")
+    return output
+
+
+def prepare_review(decision, inputs, regions, totals, by_region):
+    blank = {plant_id for plant_id, plant in inputs.items() if plant["initial_output_mw"] is None}
+    supplied = {entry.plant_id: entry.mw for entry in decision.initial_outputs}
+    if len(supplied) != len(decision.initial_outputs) or supplied.keys() != blank:
+        raise ValueError("Clarification must supply one value for each blank initial output")
+    for plant_id, value in supplied.items():
+        inputs[plant_id]["initial_output_mw"] = validate_output(inputs[plant_id], value)
+    scenario = decision.scenario
+    if scenario and scenario.region_code is not None and scenario.region_code not in regions:
+        raise ValueError("Unknown scenario region")
+    if scenario and scenario.plant_id is not None and scenario.plant_id not in inputs:
+        raise ValueError("Unknown scenario plant")
+    if scenario and scenario.kind == "what_if":
+        for hour in range(scenario.start_hour, scenario.end_hour_exclusive):
+            changed = totals[hour] if scenario.region_code is None else by_region[hour][scenario.region_code]
+            revised = totals[hour] + changed * (scenario.demand_change_percent / 100)
+            if not math.isfinite(revised):
+                raise ValueError("Scenario demand exceeds the numerical range")
+    return {
+        "planning_input": {
+            "hours": list(HOURS), "interval_hours": 1, "currency": CURRENCY,
+            "demand_mw_by_hour": totals, "demand_mw_by_region_by_hour": by_region,
+            "plants": list(inputs.values()),
+            "provenance": {
+                "plants": "plants.csv", "demand": "demand.csv", "availability": "plant_state.csv",
+                "initial_output_mw": {
+                    plant_id: "conversation" if plant_id in blank else "plant_state.csv"
+                    for plant_id in inputs
+                },
+            },
+        },
+        "scenario_request": scenario.model_dump() if scenario else None,
+    }
+
+
+def make_review_token(review):
+    payload = json.dumps({"expires_at": int(time.time()) + REVIEW_TTL_SECONDS,
+                          "review": review}, allow_nan=False).encode()
+    encoded = base64.urlsafe_b64encode(payload).decode()
+    signature = hmac.new(REVIEW_KEY, encoded.encode(), hashlib.sha256).hexdigest()
+    return f"{encoded}.{signature}"
+
+
+def load_review_token(token):
+    try:
+        encoded, signature = token.split(".", 1)
+        expected = hmac.new(REVIEW_KEY, encoded.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature, expected):
+            raise ValueError("Invalid review signature")
+        data = json.loads(base64.urlsafe_b64decode(encoded))
+        if time.time() >= data["expires_at"]:
+            raise ValueError("Expired review")
+        return data["review"]
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(422, "Invalid or expired review. Prepare the dispatch again.") from exc
+
+
+def downstream_function(module, name):
+    path = f"{__package__}.{module}"
+    try:
+        return getattr(import_module(path), name)
+    except ModuleNotFoundError as exc:
+        if exc.name != path:
+            raise
+        raise HTTPException(503, f"Backend integration pending: {module}.{name}") from exc
+    except AttributeError as exc:
+        raise HTTPException(503, f"Backend integration pending: {module}.{name}") from exc
+
+
+def execute(review):
+    build_model = downstream_function("model", "build_model")
+    solve = downstream_function("solver", "solve")
+    scenario = review["scenario_request"]
+    if scenario:
+        build_scenario = downstream_function("scenarios", "build_scenario")
+        compare = downstream_function("explain", "compare")
+    planning_input = review["planning_input"]
+    for field in ("demand_mw_by_hour", "demand_mw_by_region_by_hour"):
+        planning_input[field] = {int(hour): value for hour, value in planning_input[field].items()}
+
+    baseline_model = build_model(planning_input)
+    alternative_model = build_scenario(planning_input, scenario) if scenario else None
+    baseline = solve(baseline_model)
+    alternative = solve(alternative_model) if scenario else None
+    for evidence in (baseline, alternative) if scenario else (baseline,):
+        if (not isinstance(evidence, dict)
+                or evidence.get("status") not in {"optimal", "infeasible"}
+                or evidence.get("verified") is not True):
+            raise HTTPException(502, "Solver did not return a verified result")
+    return {
+        "status": "completed", "baseline": baseline, "alternative": alternative,
+        "comparison": compare(baseline, alternative, scenario) if scenario else None,
+        "scenario_request": scenario,
+    }
+
+
+async def read_upload(upload):
+    contents = await upload.read(MAX_CSV_BYTES + 1)
+    if len(contents) > MAX_CSV_BYTES:
+        raise HTTPException(413, "Each CSV must be at most 1 MB")
+    return contents
+
+
+@app.post("/dispatch")
+async def dispatch(
+    demand: UploadFile = File(...),
+    plant_state: UploadFile = File(...),
+    message: str = Form(..., min_length=1, max_length=4000),
+    history: str = Form("[]", max_length=50000),
+):
+    """Prepare a review or return an OpenAI-generated clarification question."""
+    try:
+        regions, plants = await run_in_threadpool(system_data)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, "System CSV configuration is missing or invalid") from exc
+
+    demand_csv = await read_upload(demand)
+    state_csv = await read_upload(plant_state)
+    try:
+        prior = TypeAdapter(list[Turn]).validate_json(history)
+        if not message.strip() or len(prior) > 20 or len(prior) % 2:
+            raise ValueError("Provide a message and at most 10 complete prior turn pairs")
+        for index, turn in enumerate(prior):
+            expected = "user" if index % 2 == 0 else "assistant"
+            if turn.role != expected or not turn.content.strip() or len(turn.content) > 4000:
+                raise ValueError("History must alternate user messages and assistant questions")
+        totals, by_region = demand_by_hour(demand_csv, regions)
+        inputs = read_plants(state_csv, plants)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    context = {
+        "regions": sorted(regions), "plant_ids": sorted(inputs),
+        "initial_outputs_missing_for": sorted(
+            plant_id for plant_id, plant in inputs.items() if plant["initial_output_mw"] is None
+        ),
+        "currency": CURRENCY,
+    }
+    try:
+        decision = await clarify([*prior, Turn(role="user", content=message)], context)
+    except OpenAIConfigurationError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except OpenAIResponseError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+    if decision.status != "ready":
+        return {"status": decision.status, "message": decision.message}
+
+    try:
+        review = prepare_review(decision, inputs, regions, totals, by_region)
+    except ValueError as exc:
+        raise HTTPException(422, f"Planning input was rejected: {exc}") from exc
+    return {
+        "status": "needs_confirmation", "message": decision.message,
+        **review, "review_token": make_review_token(review),
+    }
+
+
+@app.post("/dispatch/solve")
+async def solve_dispatch(request: ConfirmRequest):
+    """Execute the exact review that the user confirmed."""
+    review = load_review_token(request.review_token)
+    return await run_in_threadpool(execute, review)
