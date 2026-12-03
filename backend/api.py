@@ -217,29 +217,102 @@ def downstream_function(module, name):
         raise HTTPException(503, f"Backend integration pending: {module}.{name}") from exc
 
 
+def to_solver_scenario(scenario):
+    """Translate a clarification scenario into solver mode and a change request.
+
+    A baseline with no scenario is strict. what_if and why_not stay strict and
+    return a build_scenario request. repair does not change the input values:
+    it switches the solved plan to flexible mode and sets the shortfall penalty.
+    """
+    if not scenario:
+        return "strict", None, None
+    kind = scenario.get("kind")
+    if kind == "repair":
+        return "flexible", scenario["shortfall_penalty_per_mwh"], None
+    hours = list(range(int(scenario["start_hour"]), int(scenario["end_hour_exclusive"])))
+    if kind == "what_if":
+        change = {
+            "type": "demand_change",
+            "percent": scenario["demand_change_percent"],
+            "hours": hours,
+        }
+        if scenario.get("region_code"):
+            change["regions"] = [scenario["region_code"]]
+        return "strict", None, {"name": "what_if", "changes": [change]}
+    if kind == "why_not":
+        return "strict", None, {"name": "why_not", "changes": [{
+            "type": "force_output",
+            "plant_id": scenario["plant_id"],
+            "hours": hours,
+            "min_mw": scenario["minimum_output_mw"],
+        }]}
+    raise ValueError(f"Unsupported scenario kind: {kind}")
+
+
+def evidence_accepted(evidence):
+    """An optimal result must be verified. An infeasible result is a valid answer."""
+    if not isinstance(evidence, dict):
+        return False
+    status = evidence.get("status")
+    if status == "infeasible":
+        return True
+    verification = evidence.get("verification")
+    return (status == "optimal"
+            and isinstance(verification, dict)
+            and verification.get("verified") is True)
+
+
+def compare_results(baseline, alternative):
+    """Cost and per-plant energy differences. No narrative: that layer is separate."""
+    base = baseline.get("summary") or {}
+    alt = alternative.get("summary") or {}
+    base_cost, alt_cost = base.get("total_cost"), alt.get("total_cost")
+    base_energy = base.get("energy_mwh_by_plant") or {}
+    alt_energy = alt.get("energy_mwh_by_plant") or {}
+    return {
+        "baseline_total_cost": base_cost,
+        "alternative_total_cost": alt_cost,
+        "cost_difference": None if base_cost is None or alt_cost is None else round(alt_cost - base_cost, 2),
+        "energy_mwh_difference_by_plant": {
+            plant_id: round(alt_energy.get(plant_id, 0.0) - base_energy.get(plant_id, 0.0), 3)
+            for plant_id in sorted(set(base_energy) | set(alt_energy))
+        },
+    }
+
+
 def execute(review):
     build_model = downstream_function("model", "build_model")
     solve = downstream_function("solver", "solve")
+    PlanningInputError = downstream_function("model", "PlanningInputError")
     scenario = review["scenario_request"]
-    if scenario:
-        build_scenario = downstream_function("scenarios", "build_scenario")
-        compare = downstream_function("explain", "compare")
     planning_input = review["planning_input"]
     for field in ("demand_mw_by_hour", "demand_mw_by_region_by_hour"):
         planning_input[field] = {int(hour): value for hour, value in planning_input[field].items()}
+    try:
+        mode, voll, solver_scenario = to_solver_scenario(scenario)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(422, f"Scenario request was rejected: {exc}") from exc
+    planning_input["mode"] = mode
+    if voll is not None:
+        planning_input["voll_per_mwh"] = voll
 
-    baseline_model = build_model(planning_input)
-    alternative_model = build_scenario(planning_input, scenario) if scenario else None
-    baseline = solve(baseline_model)
-    alternative = solve(alternative_model) if scenario else None
-    for evidence in (baseline, alternative) if scenario else (baseline,):
-        if (not isinstance(evidence, dict)
-                or evidence.get("status") not in {"optimal", "infeasible"}
-                or evidence.get("verified") is not True):
+    rejected = (PlanningInputError,)
+    build_scenario = None
+    if solver_scenario:
+        build_scenario = downstream_function("scenarios", "build_scenario")
+        rejected = (PlanningInputError, downstream_function("scenarios", "ScenarioError"))
+    try:
+        alternative_input = build_scenario(planning_input, solver_scenario) if build_scenario else None
+        baseline = solve(build_model(planning_input))
+        alternative = solve(build_model(alternative_input)) if alternative_input is not None else None
+    except rejected as exc:
+        raise HTTPException(422, str(exc)) from exc
+    for evidence in (baseline, alternative) if alternative is not None else (baseline,):
+        if not evidence_accepted(evidence):
             raise HTTPException(502, "Solver did not return a verified result")
     return {
         "status": "completed", "baseline": baseline, "alternative": alternative,
-        "comparison": compare(baseline, alternative, scenario) if scenario else None,
+        "comparison": compare_results(baseline, alternative) if alternative is not None else None,
         "scenario_request": scenario,
     }
 
