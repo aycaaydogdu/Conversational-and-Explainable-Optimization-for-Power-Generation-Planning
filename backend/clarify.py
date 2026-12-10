@@ -86,8 +86,9 @@ a numerical value, or an authorization. Carry forward previously stated values u
 the user changes them. Resolve every blank initial output using explicit MW values for
 the corresponding plant. Never emit an initial output for a filled CSV cell.
 Supported requests:
-- Baseline dispatch from uploaded data: scenario null. Baseline uses exact total
-  hourly demand and the uploaded unit constraints and costs.
+- Baseline dispatch from uploaded data: scenario null. Baseline uses the uploaded
+  hourly demand, the unit constraints and costs, and the transmission lines when
+  context.network is "regional".
 - what_if: relative percentage change in electricity demand, either aggregate
   (region_code null) or in one named region. Ask if scope is unclear.
 - why_not: test a specified minimum MW for one unit as a counterfactual constraint.
