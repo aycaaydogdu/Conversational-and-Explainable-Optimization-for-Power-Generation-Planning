@@ -1,0 +1,93 @@
+# Gerçek Türkiye verisi (endüstri bağlantısı)
+
+Bu ek, projedeki sentetik örnek verinin (7 santral, ~760 MW puant) yanına Türkiye elektrik
+sisteminin gerçek ölçeğini koyar. Mevcut `backend/` koduna dokunmaz: aynı CSV biçimlerini
+üretir, API ve arayüz olduğu gibi çalışır.
+
+## Ne eklendi
+
+| Dosya | İş |
+|---|---|
+| `tools/real_data/epias_fetch.py` | EPİAŞ Şeffaflık Platformu'ndan bir günün gerçek saatlik tüketimini, kaynaklara göre üretimini ve PTF'sini indirir |
+| `tools/real_data/build_case.py` | O günü ve varsayım tablolarını API'nin okuduğu `plants.csv`, `regions.csv`, `demand.csv`, `plant_state.csv` dosyalarına çevirir |
+| `tools/real_data/compare_market.py` | Günü projenin kendi LP'si ile çözer; LP fiyatını gerçek PTF ile, LP'nin yakıt dağılımını gerçek üretimle karşılaştırır |
+| `data/real/assumptions/*.csv` | Kurulu güç, yakıt fiyatları, verimlilik, bölgesel paylar: her satırda kaynak ya da "VARSAYIM/TAHMİN" notu |
+| `data/real/system/` | Gerçek ölçekli termik filo: 35 toplulaştırılmış ünite, 36.449 MW kullanılabilir güç |
+| `tests/test_real_data.py` | 10 test; internet ve EPİAŞ hesabı olmadan, **sentetik** bir test günüyle çalışır |
+
+## Nasıl çalıştırılır
+
+```bash
+# 1) EPİAŞ Şeffaflık Platformu'nda ücretsiz hesap aç (kayit.epias.com.tr), sonra:
+export EPIAS_USERNAME="..."  EPIAS_PASSWORD="..."
+python tools/real_data/epias_fetch.py 2026-12-01        # geçmiş bir gün (tüketim ~2 saat gecikmeli yayınlanır)
+
+# 2) Günü proje formatına çevir
+python tools/real_data/build_case.py 2026-12-01
+
+# 3) Gerçek piyasa ile karşılaştır (comparison.csv / .json / .png)
+python tools/real_data/compare_market.py 2026-12-01 --plot
+
+# 4) Aynı günü arayüzde konuşarak çalıştır
+ENS491_SYSTEM_DATA=data/real/system python -m uvicorn backend.api:app --reload
+#    arayüzde data/real/days/2026-12-01/demand.csv ve plant_state.csv dosyalarını yükle
+```
+
+## Model neyi temsil ediyor
+
+- **Talep = o saatin gerçek termik üretimi.** Rüzgâr, güneş, hidro, jeotermal, biyokütle ve
+  net ithalat o gün gerçekte nasıl çalıştıysa öyle alınır. LP, geriye kalan yükü termik filoya
+  (doğal gaz, ithal kömür, linyit) dağıtır. Türkiye'de fiyatı çoğu saatte termik santraller
+  belirlediği için bu, PTF ile karşılaştırma yapmaya uygun bir sınırdır.
+- **Filo** gerçek kurulu güçten gelir (ETKB, 2025 sonu): doğal gaz 24.232 MW, ithal kömür
+  10.456 MW, yerli kömür 11.550 MW. Her yakıt bölge × verimlilik kademesine bölünür. Böylece
+  merit order basamaklı olur ve saatlik fiyat değişir.
+- **Maliyet** = yakıt fiyatı / verim (TL/MWh). Doğal gaz kademeleri 2.363, 2.694 ve 3.367 TL/MWh;
+  ithal kömür kademeleri 2.370 ve 2.634 TL/MWh; linyit 1.029 TL/MWh.
+- **Bölgesel talep payları** 21 dağıtım şirketinin 2024 tüketiminden (ELDER) gelir:
+  MAR %35,0 · AKD %20,0 · EGE %16,7 · ICA %16,3 · GDO %4,5 · KAR %4,1 · DOG %3,4.
+- **Hat yok:** `data/real/system/` içinde `lines.csv` bulunmaz, yani model tek düğümlüdür.
+  Gerçek bölgeler arası iletim kapasiteleri kamuya açık olarak bulunamadı.
+
+## Kaynaklı ve varsayım olan değerler
+
+| Değer | Durum |
+|---|---|
+| Kurulu güç (yakıta göre) | Kaynaklı: ETKB, 2025 sonu |
+| Bölgesel tüketim payı | Kaynaklı: ELDER 2024 Sektör Raporu. Dağıtım şirketi → bölge eşlemesi yaklaşık; Osmangazi, Başkent, Toroslar gibi birden çok bölgeye taşan şirketler tek bölgeye yazıldı |
+| Doğal gaz fiyatı | Kaynaklı ama **teyit gerekli**: 12.000 TL/1000 Sm³ tarife × %19,42 (4 Nisan 2026 zammı) = 14.330 TL. Aralık 2026 tarifesi BOTAŞ sitesinden kontrol edilmeli |
+| İthal kömür fiyatı | Kaynaklı: 130 $/t (Temmuz 2026) × 50,89 TL/$ (TCMB, 3 Aralık 2026) |
+| Linyit yakıt maliyeti | **VARSAYIM** (350 TL/MWh_th): kamuya açık maden-ağzı maliyet bulunamadı |
+| Verimlilik, kullanılabilirlik, rampa oranları | **VARSAYIM**: tipik teknoloji değerleri, `fuel_tiers.csv` |
+| Yakıtların bölgelere dağılımı | **TAHMİN**: büyük santrallerin bilinen konumlarına göre, `fuel_region_shares.csv` |
+
+Bir varsayımı değiştirmek için ilgili CSV'yi düzenleyip `build_case.py`'yi yeniden çalıştırmak
+yeterli. Kod değişmez.
+
+## Sınırlar
+
+- Barajlı hidronun su değeri modellenmez; hidro gerçekleşen üretimiyle sabit alınır.
+- İkili anlaşmalar, yan hizmetler, YEKDEM ve santrallerin teklif stratejisi yoktur. LP fiyatı
+  kısa dönem marjinal maliyettir, PTF ise teklif bazlıdır. Fark beklenir ve bulgudur.
+- Toplulaştırılmış ünitelerde `p_min = 0` alınmıştır (açma/kapama yok).
+- Varsayım değerleriyle doğal gaz A kademesi (2.363 TL/MWh) ile ithal kömür A kademesi
+  (2.370 TL/MWh) neredeyse eşit maliyettedir. Gerçek bir günde LP'nin bu iki yakıtı gerçek
+  dağılımdan farklı paylaştırması bu yakınlıktan kaynaklanabilir. İlk gerçek karşılaştırmada
+  bakılacak ilk yer burasıdır.
+
+## Testteki sentetik gün
+
+`tests/fixtures/real_data_synthetic/2099-01-01` gerçek veri değildir. Yalnızca betiklerin
+uçtan uca çalıştığını gösterir. Raporda ya da sunumda kullanılmamalıdır.
+
+## Kaynaklar
+
+- EPİAŞ Şeffaflık Platformu teknik dokümanı: https://seffaflik.epias.com.tr/electricity-service/technical/en/index.html
+- ETKB 2025 sonu kurulu güç: https://www.alomaliye.com/2026/01/21/2025-yilinda-elektrik-uretim-ve-tuketiminde-rekor/
+- ELDER 2024 Elektrik Dağıtım Sektör Raporu: https://www.elder.org.tr/Webkontrol/IcerikYonetimi/Dosyalar/elder-elektrik-dagitim-sektor-raporu-2024_icerik_g815_bP1PYyGN.pdf
+- BOTAŞ elektrik üretim tarifesi 12.000 TL/1000 Sm³: https://paratic.com/ekim-ayi-dogal-gaz-zammiyla-geldi/
+- Santrallere %19,42 zam (4 Nisan 2026): https://www.bloomberght.com/elektrik-ve-dogalgaza-zam-yapildi-3773760
+- 10,64 kWh/Sm³ dönüşümü (EPDK kararı): https://www.lexpera.com.tr/mevzuat/kurul-kararlari/enerji-piyasasi-duzenleme-kurulunun-02-04-2026-tarihli-ve-14451-sayili-karari-14451
+- Termal kömür ~130 $/t (Temmuz 2026): https://tr.tradingeconomics.com/commodity/coal/news/565354
+- Dolar/TL 50,8851 (3 Aralık 2026): https://www.hisse.net/haber/2026-doviz-karnesi-yilbasindan-bugune-euro-ve-dolarda-aylik-degisim-110164
+- PTF düzeyleri (Aralık 2025 ortalaması 2.973 TL/MWh): https://enerji.gov.tr/Media/Dizin/SGB/tr/AYLIK_ENERJI_BULTENI/2026/OCAK/e-BULTEN_Ocak_2026.pdf

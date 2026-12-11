@@ -10,10 +10,13 @@ from backend.api import (
     demand_by_hour,
     evidence_accepted,
     execute,
+    prepare_review,
     read_plants,
     system_data,
+    system_lines,
     to_solver_scenario,
 )
+import backend.api as api_module
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "data" / "examples"
@@ -29,6 +32,7 @@ def example_review(scenario):
             "demand_mw_by_hour": totals, "demand_mw_by_region_by_hour": by_region,
             "plants": list(inputs.values()),
             "provenance": {"demand": "demand.csv", "plants": "plants.csv"},
+            "lines": system_lines(regions),
         },
         "scenario_request": scenario,
     }
@@ -123,3 +127,65 @@ def test_execute_rejects_incomplete_planning_input():
     with pytest.raises(HTTPException) as caught:
         execute(review)
     assert caught.value.status_code == 422
+
+
+def test_system_lines_load_from_lines_csv():
+    regions, _ = system_data()
+    lines = system_lines(regions)
+    assert len(lines) == 11
+    assert {line["line_id"] for line in lines} >= {"MAR-EGE", "ICA-DOG"}
+    for line in lines:
+        assert line["from_region"] in regions and line["to_region"] in regions
+        assert line["capacity_mw"] > 0
+
+
+def test_review_carries_lines_into_planning_input():
+    regions, plants = system_data()
+    totals, by_region = demand_by_hour((EXAMPLES / "demand.csv").read_bytes(), regions)
+    inputs = read_plants((EXAMPLES / "plant_state.csv").read_bytes(), plants)
+
+    class Decision:
+        initial_outputs = []
+        scenario = None
+
+    review = prepare_review(Decision, inputs, regions, totals, by_region, system_lines(regions))
+    assert len(review["planning_input"]["lines"]) == 11
+    assert review["planning_input"]["provenance"]["lines"] == "lines.csv"
+
+
+def test_execute_solves_the_regional_network():
+    result = execute(example_review(None))
+    baseline = result["baseline"]
+    assert baseline["network"] == "regional"
+    assert baseline["verification"]["verified"] is True
+    assert {row["node"] for row in baseline["prices"]} == set(system_data()[0])
+    assert len(baseline["flows"]) == 11 * 24
+    assert baseline["summary"]["congested_line_hours"] > 0
+    congested = [row for row in baseline["flows"] if row["congested"]]
+    assert all(row["shadow_price"] > 0 for row in congested)
+
+
+def test_regional_what_if_changes_only_that_region():
+    scenario = {
+        "kind": "what_if", "start_hour": 17, "end_hour_exclusive": 22,
+        "region_code": "MAR", "demand_change_percent": 10,
+        "plant_id": None, "minimum_output_mw": None, "shortfall_penalty_per_mwh": None,
+    }
+    result = execute(example_review(scenario))
+    assert result["alternative"]["status"] == "optimal"
+    assert result["alternative"]["network"] == "regional"
+    assert result["comparison"]["cost_difference"] > 0
+
+
+def test_bad_lines_csv_is_rejected(tmp_path, monkeypatch):
+    regions, _ = system_data()
+    (tmp_path / "lines.csv").write_text(
+        "line_id,from_region,to_region,capacity_mw\nX,MAR,XXX,40\n", encoding="utf-8")
+    monkeypatch.setattr(api_module, "SYSTEM_DATA", tmp_path)
+    with pytest.raises(ValueError):
+        system_lines(regions)
+
+
+def test_missing_lines_csv_means_single_node(tmp_path, monkeypatch):
+    monkeypatch.setattr(api_module, "SYSTEM_DATA", tmp_path)
+    assert system_lines({"MAR": {}}) == []

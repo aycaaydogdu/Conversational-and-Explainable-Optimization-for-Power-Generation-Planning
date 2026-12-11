@@ -1,256 +1,332 @@
-"""Tests for scenarios.py and the model.py changes.
+"""What-if / alternative-plan / repair scenarios.
 
-    python test_scenarios.py        (or: pytest test_scenarios.py)
+    new_input = build_scenario(planning_input, scenario_request)
+    lp        = model.build_model(new_input)
+    result    = solver.solve(lp)
 
-Uses a small 3-region, 3-hour example and solves it with SciPy/HiGHS, so it does not
-depend on solver.py.
+Here we never touch the model itself: a scenario is the same planning input with
+some values changed. The base input is not modified (we work on a deep copy), so
+the base plan and the scenario can be solved side by side and compared.
+
+SCENARIO REQUEST
+    {"name": "Evening demand +10%",
+     "changes": [ <change>, ... ]}          a single <change> dict is also accepted,
+                                            on its own or as "changes": {...}
+
+  <change> types (what-if):
+    {"type": "demand_change", "percent": 10, "hours": [17, 18, 19], "regions": ["MAR"]}
+        hours / regions optional: left out = all hours / all regions
+    {"type": "plant_outage",  "plant_id": "P05"}
+    {"type": "plant_capacity","plant_id": "P05", "p_max_mw": 120}
+        0 MW = out of service; below p_min or initial output, both are lowered too
+    {"type": "cost_change",   "plant_id": "P05", "percent": 20}      or "cost_per_mwh": 3100
+    {"type": "ramp_change",   "plant_id": "P05", "ramp_up_mw_per_h": 50, "ramp_down_mw_per_h": 50}
+    {"type": "force_output",  "plant_id": "P07", "hours": [18], "min_mw": 60}
+        used by why-not questions: "what if this plant had run anyway?"
+    {"type": "line_capacity", "line_id": "MAR-ICA", "capacity_mw": 40}
+    {"type": "line_capacity_delta", "line_id": "EGE-MAR", "delta_mw": 250}     (+ adds, - removes)
+    {"type": "wind_factor",   "factor": 0.7}             optional "plant_ids": [...]
+        scales the capacity of wind plants (fuel_type "wind", or id ending in _RES)
+
+  <change> types (repair):
+    {"type": "cold_reserve"}                             optional "plant_ids": [...]
+        brings back plants marked "cold_reserve": true that are out of service;
+        they start cold (initial output 0, p_min 0) and are limited by their ramp
+    {"type": "demand_response", "max_percent": 5, "cost_per_mwh": 8000}
+        optional "regions", "hours"; consumers may drop up to max_percent of demand
+        at cost_per_mwh (must be below VOLL, otherwise it is never used)
+    {"type": "line_emergency", "percent": 20}            optional "line_ids": [...]
+        short-term emergency rating: line capacity * (1 + percent/100)
+
+  T1 / parser slots can be turned into a request with changes_from_slots().
+
+Default values for the repair changes are below; the team can change them.
 """
+from __future__ import annotations
+
 import copy
 
-from scipy.optimize import Bounds, LinearConstraint, milp
-
-from model import PlanningInputError, build_model
-from scenarios import ScenarioError, build_scenario, changes_from_slots
-
-
-def plant(pid, region, pmin, pmax, cost, init, ramp=1000, **extra):
-    return dict(plant_id=pid, region_code=region, p_min_mw=pmin, p_max_mw=pmax,
-                ramp_up_mw_per_h=ramp, ramp_down_mw_per_h=ramp, cost_per_mwh=cost,
-                available=True, initial_output_mw=init, **extra)
+DEFAULT_DR_MAX_PERCENT = 5.0          # demand_response: share of demand that may be dropped
+DEFAULT_DR_COST = 8000.0              # demand_response: TRY/MWh paid to consumers (< VOLL 25000)
+DEFAULT_EMERGENCY_PERCENT = 20.0      # line_emergency: short-term rating above normal capacity
 
 
-H = [0, 1, 2]
-DEM = {"MAR": 300.0, "EGE": 100.0, "ICA": 100.0}
-BASE = {
-    "hours": H, "interval_hours": 1, "currency": "TRY", "mode": "flexible",
-    "demand_mw_by_hour": {t: sum(DEM.values()) for t in H},
-    "demand_mw_by_region_by_hour": {t: dict(DEM) for t in H},
-    "plants": [
-        plant("EGE_LINY", "EGE", 50, 400, 900, 200),
-        plant("EGE_RES", "EGE", 0, 100, 0, 50),
-        plant("MAR_DGKC", "MAR", 0, 200, 2500, 100),
-        plant("ICA_GT", "ICA", 0, 80, 3500, 40),
-        dict(plant("MAR_COLD", "MAR", 50, 150, 3000, 0, ramp=60), available=False, cold_reserve=True),
-    ],
-    "lines": [
-        dict(line_id="EGE-MAR", from_region="EGE", to_region="MAR", capacity_mw=150),
-        dict(line_id="EGE-ICA", from_region="EGE", to_region="ICA", capacity_mw=100),
-    ],
-}
+class ScenarioError(ValueError):
+    """Raised when a scenario request cannot be applied; the message is user-facing."""
 
 
-def solve(pi):
-    lp = build_model(pi)
-    r = milp(lp.c, constraints=LinearConstraint(lp.A, lp.row_lo, lp.row_hi),
-             bounds=Bounds(lp.col_lo, lp.col_hi))
-    return r, lp
+# ---------------------------------------------------------------- lookups
+def _plant(pi, pid):
+    for p in pi["plants"]:
+        if p["plant_id"] == pid:
+            return p
+    raise ScenarioError(f"Unknown plant: {pid}")
 
 
-def unserved(r, lp):
-    return sum(r.x[j] for (g, _), j in lp.cols.items() if g == "u")
+def _line(pi, lid):
+    for ln in pi.get("lines") or []:
+        if ln["line_id"] == lid:
+            return ln
+    raise ScenarioError(f"Unknown line: {lid}")
 
 
-def p_of(pi, pid):
-    return next(p for p in pi["plants"] if p["plant_id"] == pid)
+def _hours(pi, change):
+    hours = [int(h) for h in pi["hours"]]
+    want = change.get("hours")
+    if want is None:
+        return hours
+    bad = [h for h in want if int(h) not in hours]
+    if bad:
+        raise ScenarioError(f"Hours outside the planning day: {bad}")
+    return [int(h) for h in want]
 
 
-def line_of(pi, lid):
-    return next(l for l in pi["lines"] if l["line_id"] == lid)
+def _regions(pi):
+    return {z for r in pi["demand_mw_by_region_by_hour"].values() for z in r}
 
 
-# ---------------------------------------------------------------- new change types
-def test_base_solves_and_is_untouched():
-    before = copy.deepcopy(BASE)
-    build_scenario(BASE, {"type": "plant_outage", "plant_id": "EGE_LINY"})
-    assert BASE == before
-    r, _ = solve(BASE)
-    assert r.status == 0
+def _is_wind(p):
+    if "fuel_type" in p:
+        return str(p["fuel_type"]).lower() == "wind"
+    return str(p["plant_id"]).upper().endswith("_RES")
 
 
-def test_line_capacity_delta_add_and_remove():
-    s = build_scenario(BASE, {"type": "line_capacity_delta", "line_id": "EGE-MAR", "delta_mw": 250})
-    assert line_of(s, "EGE-MAR")["capacity_mw"] == 400
-    s = build_scenario(BASE, {"type": "line_capacity_delta", "line_id": "EGE-MAR", "delta_mw": -50})
-    assert line_of(s, "EGE-MAR")["capacity_mw"] == 100
+def _warn(pi, msg):
+    pi.setdefault("scenario_warnings", []).append(msg)
 
 
-def test_line_capacity_delta_below_zero_is_refused():
-    try:
-        build_scenario(BASE, {"type": "line_capacity_delta", "line_id": "EGE-MAR", "delta_mw": -200})
-    except ScenarioError as e:
-        assert "below 0" in str(e)
+def _set_capacity(pi, p, new_max):
+    # Here we change a plant's capacity and keep p_min and the initial output inside it.
+    # 0 MW means the plant is out of service.
+    new_max = float(new_max)
+    if new_max < 0:
+        raise ScenarioError(f"Plant {p['plant_id']}: capacity cannot be negative")
+    if new_max == 0:
+        p["available"] = False
+        p["p_max_mw"] = 0.0
+        p["p_min_mw"] = 0.0
+        p["initial_output_mw"] = 0.0
+        return
+    if float(p["p_min_mw"]) > new_max:
+        _warn(pi, f"Plant {p['plant_id']}: minimum output lowered from {float(p['p_min_mw']):.0f} "
+                  f"to {new_max:.0f} MW to fit the new capacity")
+        p["p_min_mw"] = new_max
+    if float(p["initial_output_mw"]) > new_max:
+        _warn(pi, f"Plant {p['plant_id']}: initial output lowered from "
+                  f"{float(p['initial_output_mw']):.0f} to {new_max:.0f} MW to fit the new capacity")
+        p["initial_output_mw"] = new_max
+    p["p_max_mw"] = new_max
+
+
+def _set_line(ln, cap):
+    if cap < 0:
+        raise ScenarioError(f"Line {ln['line_id']}: capacity would go below 0 MW ({cap:.0f} MW)")
+    ln["capacity_mw"] = float(cap)
+
+
+# ---------------------------------------------------------------- change types
+def _demand_change(pi, ch):
+    # Here we scale demand by `percent` in the chosen hours and regions and keep the
+    # hourly totals equal to the sum of the regions.
+    f = 1 + float(ch["percent"]) / 100
+    if f < 0:
+        raise ScenarioError("Demand cannot drop by more than 100%")
+    regions = ch.get("regions")
+    by_region = {int(t): r for t, r in pi["demand_mw_by_region_by_hour"].items()}
+    total = {int(t): float(v) for t, v in pi["demand_mw_by_hour"].items()}
+    if regions:
+        bad = [z for z in regions if z not in _regions(pi)]
+        if bad:
+            raise ScenarioError(f"Unknown regions: {bad}")
+    for t in _hours(pi, ch):
+        if regions is None:
+            total[t] *= f
+        if t in by_region:
+            for z in by_region[t]:
+                if regions is None or z in regions:
+                    by_region[t][z] = float(by_region[t][z]) * f
+            if regions is not None:
+                total[t] = sum(float(v) for v in by_region[t].values())
+    pi["demand_mw_by_region_by_hour"] = by_region
+    pi["demand_mw_by_hour"] = total
+
+
+def _wind_factor(pi, ch):
+    f = float(ch["factor"])
+    if f < 0:
+        raise ScenarioError("Wind factor cannot be negative")
+    plants = ([_plant(pi, pid) for pid in ch["plant_ids"]] if ch.get("plant_ids")
+              else [p for p in pi["plants"] if _is_wind(p)])
+    if not plants:
+        raise ScenarioError("No wind plants found (set fuel_type 'wind' or give plant_ids)")
+    for p in plants:
+        _set_capacity(pi, p, float(p["p_max_mw"]) * f)
+
+
+def _cold_reserve(pi, ch):
+    if ch.get("plant_ids"):
+        plants = [_plant(pi, pid) for pid in ch["plant_ids"]]
     else:
-        raise AssertionError("expected ScenarioError")
+        plants = [p for p in pi["plants"] if p.get("cold_reserve") and not p.get("available", True)]
+    plants = [p for p in plants if not p.get("available", True)]
+    if not plants:
+        raise ScenarioError("There is no out-of-service cold-reserve plant to bring back "
+                            "(mark them with \"cold_reserve\": true)")
+    for p in plants:
+        if float(p.get("p_max_mw", 0)) <= 0:
+            raise ScenarioError(f"Cold-reserve plant {p['plant_id']} has no capacity")
+        p["available"] = True
+        p["p_min_mw"] = 0.0             # cold start: it can be at 0 and ramp up
+        p["initial_output_mw"] = 0.0
+    pi.setdefault("repairs", []).append({"type": "cold_reserve",
+                                         "plant_ids": [p["plant_id"] for p in plants]})
 
 
-def test_wider_line_lowers_cost():
-    r0, _ = solve(BASE)
-    r1, _ = solve(build_scenario(BASE, {"type": "line_capacity_delta", "line_id": "EGE-MAR",
-                                        "delta_mw": 100}))
-    assert r1.fun < r0.fun
+def _demand_response(pi, ch):
+    pct = float(ch.get("max_percent", DEFAULT_DR_MAX_PERCENT))
+    cost = float(ch.get("cost_per_mwh", DEFAULT_DR_COST))
+    if not 0 < pct <= 100:
+        raise ScenarioError("Demand response max_percent must be between 0 and 100")
+    voll = float(pi.get("voll_per_mwh", 25000.0))
+    if cost >= voll:
+        _warn(pi, f"Demand response costs {cost:.0f} per MWh, not less than VOLL {voll:.0f}, "
+                  f"so it will not be used")
+    regions = ch.get("regions")
+    if regions:
+        bad = [z for z in regions if z not in _regions(pi)]
+        if bad:
+            raise ScenarioError(f"Unknown regions: {bad}")
+    pi["demand_response"] = {"max_fraction": pct / 100, "cost_per_mwh": cost,
+                             "regions": regions, "hours": _hours(pi, ch) if ch.get("hours") else None}
 
 
-def test_wind_factor_uses_RES_suffix():
-    s = build_scenario(BASE, {"type": "wind_factor", "factor": 0.7})
-    assert p_of(s, "EGE_RES")["p_max_mw"] == 70
-    assert p_of(s, "EGE_LINY")["p_max_mw"] == 400
+def _line_emergency(pi, ch):
+    pct = float(ch.get("percent", DEFAULT_EMERGENCY_PERCENT))
+    if pct <= 0:
+        raise ScenarioError("Emergency rating must raise the capacity (percent > 0)")
+    lines = ([_line(pi, lid) for lid in ch["line_ids"]] if ch.get("line_ids")
+             else list(pi.get("lines") or []))
+    if not lines:
+        raise ScenarioError("This plan has no lines to raise")
+    for ln in lines:
+        _set_line(ln, float(ln["capacity_mw"]) * (1 + pct / 100))
 
 
-def test_wind_factor_lowers_initial_output_when_needed():
-    s = build_scenario(BASE, {"type": "wind_factor", "factor": 0.3})
-    assert p_of(s, "EGE_RES")["initial_output_mw"] == 30
-    assert solve(s)[0].status == 0
-
-
-def test_cold_reserve_brings_back_plant_with_cold_start():
-    s = build_scenario(BASE, {"type": "cold_reserve"})
-    p = p_of(s, "MAR_COLD")
-    assert p["available"] and p["p_min_mw"] == 0 and p["initial_output_mw"] == 0
-    assert solve(s)[0].status == 0
-
-
-def test_cold_reserve_without_reserve_plants_is_refused():
-    base = copy.deepcopy(BASE)
-    base["plants"] = [p for p in base["plants"] if p["plant_id"] != "MAR_COLD"]
-    try:
-        build_scenario(base, {"type": "cold_reserve"})
-    except ScenarioError:
-        pass
+def _apply(pi, ch):
+    if not isinstance(ch, dict):
+        raise ScenarioError(f"Each change must be an object, got {ch!r}")
+    kind = ch.get("type")
+    if kind == "demand_change":
+        _demand_change(pi, ch)
+    elif kind == "plant_outage":
+        p = _plant(pi, ch["plant_id"])
+        p["available"] = False
+    elif kind == "plant_capacity":
+        _set_capacity(pi, _plant(pi, ch["plant_id"]), ch["p_max_mw"])
+    elif kind == "cost_change":
+        p = _plant(pi, ch["plant_id"])
+        if "cost_per_mwh" in ch:
+            p["cost_per_mwh"] = float(ch["cost_per_mwh"])
+        else:
+            p["cost_per_mwh"] = float(p["cost_per_mwh"]) * (1 + float(ch["percent"]) / 100)
+    elif kind == "ramp_change":
+        p = _plant(pi, ch["plant_id"])
+        for k in ("ramp_up_mw_per_h", "ramp_down_mw_per_h"):
+            if k in ch:
+                if float(ch[k]) < 0:
+                    raise ScenarioError(f"Plant {p['plant_id']}: {k} cannot be negative")
+                p[k] = float(ch[k])
+    elif kind == "force_output":
+        # Here we set an hourly minimum; model.py reads it as min_output_by_hour
+        p = _plant(pi, ch["plant_id"])
+        m = float(ch["min_mw"])
+        if m < 0:
+            raise ScenarioError("Forced output cannot be negative")
+        mins = dict(p.get("min_output_by_hour", {}))
+        for t in _hours(pi, ch):
+            mins[t] = m
+        p["min_output_by_hour"] = mins
+    elif kind == "line_capacity":
+        _set_line(_line(pi, ch["line_id"]), float(ch["capacity_mw"]))
+    elif kind == "line_capacity_delta":
+        ln = _line(pi, ch["line_id"])
+        _set_line(ln, float(ln["capacity_mw"]) + float(ch["delta_mw"]))
+    elif kind == "wind_factor":
+        _wind_factor(pi, ch)
+    elif kind == "cold_reserve":
+        _cold_reserve(pi, ch)
+    elif kind == "demand_response":
+        _demand_response(pi, ch)
+    elif kind == "line_emergency":
+        _line_emergency(pi, ch)
     else:
-        raise AssertionError("expected ScenarioError")
+        raise ScenarioError(f"Unknown change type: {kind}")
 
 
-def test_cold_reserve_reduces_shortage():
-    short = build_scenario(BASE, {"type": "plant_outage", "plant_id": "MAR_DGKC"})
-    r0, lp0 = solve(short)
-    r1, lp1 = solve(build_scenario(short, {"type": "cold_reserve"}))
-    assert unserved(r1, lp1) < unserved(r0, lp0)
-
-
-def test_demand_response_is_used_before_unserved_demand():
-    short = build_scenario(BASE, {"type": "plant_outage", "plant_id": "MAR_DGKC"})
-    r0, lp0 = solve(short)
-    r1, lp1 = solve(build_scenario(short, {"type": "demand_response", "max_percent": 10}))
-    dr = sum(r1.x[j] for (g, _), j in lp1.cols.items() if g == "d")
-    assert dr > 0
-    assert unserved(r1, lp1) < unserved(r0, lp0)
-    assert r1.fun < r0.fun
-
-
-def test_demand_response_limited_to_max_percent():
-    s = build_scenario(BASE, {"type": "demand_response", "max_percent": 5})
-    _, lp = solve(s)
-    for (g, (n, t)), j in lp.cols.items():
-        if g == "d":
-            assert abs(lp.col_hi[j] - 0.05 * DEM[n]) < 1e-9
-
-
-def test_line_emergency_raises_all_lines():
-    s = build_scenario(BASE, {"type": "line_emergency"})
-    assert line_of(s, "EGE-MAR")["capacity_mw"] == 180
-    assert line_of(s, "EGE-ICA")["capacity_mw"] == 120
-
-
-# ---------------------------------------------------------------- fixed bugs
-def test_capacity_zero_means_out_of_service():
-    s = build_scenario(BASE, {"type": "plant_capacity", "plant_id": "EGE_LINY", "p_max_mw": 0})
-    assert p_of(s, "EGE_LINY")["available"] is False
-    assert solve(s)[0].status == 0
-
-
-def test_capacity_below_pmin_and_initial_output():
-    s = build_scenario(BASE, {"type": "plant_capacity", "plant_id": "EGE_LINY", "p_max_mw": 40})
-    p = p_of(s, "EGE_LINY")
-    assert p["p_min_mw"] == 40 and p["initial_output_mw"] == 40
-    assert len(s["scenario_warnings"]) == 2
-    assert solve(s)[0].status == 0
-
-
-def test_changes_given_as_dict():
-    s = build_scenario(BASE, {"changes": {"type": "plant_outage", "plant_id": "ICA_GT"}})
-    assert p_of(s, "ICA_GT")["available"] is False
-
-
-def test_negative_line_capacity_refused():
-    try:
-        build_scenario(BASE, {"type": "line_capacity", "line_id": "EGE-MAR", "capacity_mw": -10})
-    except ScenarioError:
-        pass
-    else:
-        raise AssertionError("expected ScenarioError")
-
-
-def test_force_on_unavailable_plant_warns():
-    s = build_scenario(BASE, {"changes": [{"type": "plant_outage", "plant_id": "ICA_GT"},
-                                          {"type": "force_output", "plant_id": "ICA_GT", "min_mw": 30}]})
-    lp = build_model(s)
-    assert any("ignored" in w for w in lp.warnings)
-
-
-def test_force_above_capacity_warns():
-    s = build_scenario(BASE, {"type": "force_output", "plant_id": "ICA_GT", "min_mw": 500})
-    assert any("above its capacity" in w for w in build_model(s).warnings)
-
-
-# ---------------------------------------------------------------- model.py checks
-def _expect_input_error(pi, text):
-    try:
-        build_model(pi)
-    except PlanningInputError as e:
-        assert text in str(e), str(e)
-    else:
-        raise AssertionError("expected PlanningInputError")
-
-
-def test_duplicate_line_ids_refused():
-    pi = copy.deepcopy(BASE)
-    pi["lines"].append(dict(pi["lines"][0]))
-    _expect_input_error(pi, "Line ids are not unique")
-
-
-def test_line_same_region_refused():
-    pi = copy.deepcopy(BASE)
-    pi["lines"].append(dict(line_id="X", from_region="MAR", to_region="MAR", capacity_mw=10))
-    _expect_input_error(pi, "same region")
-
-
-def test_negative_regional_demand_refused():
-    pi = copy.deepcopy(BASE)
-    pi["demand_mw_by_region_by_hour"][0]["ICA"] = -5
-    _expect_input_error(pi, "Negative demand")
-
-
-def test_orphan_plant_refused_in_regional_mode():
-    pi = copy.deepcopy(BASE)
-    pi["plants"].append(plant("AKD_GT", "AKD", 30, 60, 99, 30))
-    _expect_input_error(pi, "no demand and no line")
-
-
-# ---------------------------------------------------------------- parser slots (T1 keys)
-def test_slots_to_request():
-    req = changes_from_slots({"intent": "what_if", "demand_factor": 1.4,
-                              "line_capacity_delta": {"EGE-MAR": 250},
-                              "unit_outage": ["MAR_DGKC"]})
-    types = [c["type"] for c in req["changes"]]
-    assert types == ["demand_change", "line_capacity_delta", "plant_outage"]
-    assert abs(req["changes"][0]["percent"] - 40) < 1e-9
-    build_scenario(BASE, req)
-
-
-def test_slots_repair_list():
-    req = changes_from_slots({"intent": "repair", "repair": ["line_emergency"]})
-    assert req["changes"] == [{"type": "line_emergency"}]
-
-
-if __name__ == "__main__":
-    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
-    failed = 0
-    for name, fn in tests:
+def build_scenario(planning_input: dict, scenario_request: dict) -> dict:
+    """Here we return a changed copy of the planning input; the original stays as it is."""
+    if not isinstance(scenario_request, dict):
+        raise ScenarioError("The scenario request must be an object")
+    pi = copy.deepcopy(planning_input)
+    changes = scenario_request.get("changes", [scenario_request])
+    if isinstance(changes, dict):
+        changes = [changes]
+    if not isinstance(changes, list) or not changes:
+        raise ScenarioError("The scenario request has no changes")
+    for ch in changes:
         try:
-            fn()
-            print(f"PASS  {name}")
-        except Exception as e:
-            failed += 1
-            print(f"FAIL  {name}: {type(e).__name__}: {e}")
-    print(f"\n{len(tests) - failed}/{len(tests)} passed")
-    raise SystemExit(1 if failed else 0)
+            _apply(pi, ch)
+        except KeyError as e:
+            raise ScenarioError(f"Change {ch.get('type')} is missing the field {e}") from None
+        except (TypeError, ValueError) as e:
+            if isinstance(e, ScenarioError):
+                raise
+            raise ScenarioError(f"Change {ch.get('type')} has a value of the wrong type: {e}") from None
+    pi["scenario"] = {"name": scenario_request.get("name", "scenario"), "changes": changes}
+    return pi
+
+
+# ---------------------------------------------------------------- slots from the parser
+def changes_from_slots(intent: dict) -> dict:
+    """Here we turn the parser's intent (T1 change keys) into a scenario request.
+
+    what_if slots: demand_factor, region_demand_factor, line_capacity, line_capacity_delta,
+                   unit_capacity, unit_cost, force_min, unit_outage, wind_factor
+    repair:        intent["repair"] = name or list of names
+    A factor of 1.25 becomes percent 25.
+    """
+    src = intent.get("changes", intent)
+    out = []
+    for key, val in src.items():
+        if key in ("intent", "changes", "repair", "unit_id", "amount"):
+            continue
+        if key == "demand_factor":
+            out.append({"type": "demand_change", "percent": (float(val) - 1) * 100})
+        elif key == "region_demand_factor":
+            for z, f in val.items():
+                out.append({"type": "demand_change", "percent": (float(f) - 1) * 100, "regions": [z]})
+        elif key == "line_capacity":
+            out += [{"type": "line_capacity", "line_id": l, "capacity_mw": c} for l, c in val.items()]
+        elif key == "line_capacity_delta":
+            out += [{"type": "line_capacity_delta", "line_id": l, "delta_mw": d} for l, d in val.items()]
+        elif key == "unit_capacity":
+            out += [{"type": "plant_capacity", "plant_id": u, "p_max_mw": c} for u, c in val.items()]
+        elif key == "unit_cost":
+            out += [{"type": "cost_change", "plant_id": u, "cost_per_mwh": c} for u, c in val.items()]
+        elif key == "force_min":
+            out += [{"type": "force_output", "plant_id": u, "min_mw": m} for u, m in val.items()]
+        elif key == "unit_outage":
+            ids = val if isinstance(val, list) else [val]
+            out += [{"type": "plant_outage", "plant_id": u} for u in ids]
+        elif key == "wind_factor":
+            out.append({"type": "wind_factor", "factor": val})
+        else:
+            raise ScenarioError(f"Unknown change key: {key}")
+    repairs = intent.get("repair") or []
+    for name in ([repairs] if isinstance(repairs, str) else repairs):
+        if name not in ("cold_reserve", "demand_response", "line_emergency"):
+            raise ScenarioError(f"Unknown repair: {name}")
+        out.append({"type": name})
+    if not out:
+        raise ScenarioError("No change was found in the request")
+    return {"name": intent.get("intent", "scenario"), "changes": out}

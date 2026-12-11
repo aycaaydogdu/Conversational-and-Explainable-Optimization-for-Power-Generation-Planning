@@ -1,0 +1,7 @@
+fuel,tier,capacity_share,efficiency,availability,ramp_frac_per_h,note
+gas,A,0.50,0.57,0.80,0.50,"Yeni kombine cevrim (VARSAYIM)"
+gas,B,0.35,0.50,0.70,0.40,"Eski kombine cevrim (VARSAYIM)"
+gas,C,0.15,0.40,0.90,1.00,"Acik cevrim / gaz motoru (VARSAYIM)"
+import_coal,A,0.60,0.40,0.85,0.15,"Yeni superkritik (VARSAYIM)"
+import_coal,B,0.40,0.36,0.85,0.15,"Subkritik (VARSAYIM)"
+lignite,A,1.00,0.34,0.75,0.10,"Linyit filosu tek kademe (VARSAYIM)"

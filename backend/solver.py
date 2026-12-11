@@ -21,6 +21,9 @@ RESULT
   flows         [{line_id, hour, flow_mw, direction, capacity_mw, congested, shadow_price}]
   binding_ramps [{plant_id, hour, side, value_per_mw}]
   unserved      [{node, hour, unserved_mw}]       flexible mode only
+  demand_response [{node, hour, reduced_mw, cost_per_mwh}]   only when the repair
+                "demand_response" is in the scenario (consumers paid to drop load)
+  hint          (only when not optimal) a short user-facing reason and what to try
   warnings      input warnings from model.validate
   provenance    passed through from the planning input
 """
@@ -108,6 +111,17 @@ def _dual_objective(lp, y) -> float:
     return float(total)
 
 
+def _infeasible_hint(lp) -> str:
+    """Here we say why an infeasible LP is infeasible, as far as its mode tells us."""
+    if lp.mode == "strict":
+        return ("Demand cannot be met with the available plants and lines. "
+                "Re-build with mode='flexible' to see where and when.")
+    # flexible mode: shortage is always allowed, so the cause is too much forced output
+    return ("Generation cannot be brought down to demand: minimum outputs (p_min), forced "
+            "outputs or ramp-down limits keep it above demand in some hour or region. "
+            "Check these values, or the initial outputs in the first hour.")
+
+
 # ---------------------------------------------------------------- public entry point
 def solve(lp) -> dict:
     """Here we solve the LP and return the evidence as a plain dict."""
@@ -118,8 +132,8 @@ def solve(lp) -> dict:
                       "iterations": raw["iterations"]},
            "warnings": list(lp.warnings), "provenance": lp.provenance}
     if raw["status"] != "optimal":
-        if raw["status"] == "infeasible" and lp.mode == "strict":
-            out["hint"] = "Demand cannot be met. Re-build with mode='flexible' to see where and when."
+        if raw["status"] == "infeasible":
+            out["hint"] = _infeasible_hint(lp)
         return out
 
     x = _simplest_flows(lp, raw)
@@ -172,6 +186,15 @@ def solve(lp) -> dict:
                 if u > 1e-3:
                     unserved.append({"node": n, "hour": t, "unserved_mw": round(u, 3)})
 
+    # --- demand response (repair): load the consumers agreed to drop, below VOLL
+    demand_response = []
+    for n in lp.nodes:
+        for t in lp.hours:
+            j = lp.cols.get(("d", (n, t)))
+            if j is not None and float(x[j]) > 1e-3:
+                demand_response.append({"node": n, "hour": t, "reduced_mw": round(float(x[j]), 3),
+                                        "cost_per_mwh": round(float(lp.c[j]), 3)})
+
     # --- verification: feasible within tolerance and provably optimal?
     Ax = lp.A @ x
     row_viol = float(max(np.max(lp.row_lo - Ax, initial=0), np.max(Ax - lp.row_hi, initial=0), 0))
@@ -191,7 +214,10 @@ def solve(lp) -> dict:
                                       "price_per_mwh": round(price[peak], 3)},
                     "congested_line_hours": sum(f["congested"] for f in flows),
                     "binding_ramp_limits": len(ramps),
-                    "unserved_mwh": round(sum(u["unserved_mw"] for u in unserved), 3)},
+                    "unserved_mwh": round(sum(u["unserved_mw"] for u in unserved), 3),
+                    "demand_response_mwh": round(sum(d["reduced_mw"] for d in demand_response), 3),
+                    "demand_response_cost": round(sum(d["reduced_mw"] * d["cost_per_mwh"]
+                                                      for d in demand_response), 2)},
         "verification": {"max_row_violation": row_viol, "max_bound_violation": col_viol,
                          "primal_objective": round(raw["objective"], 2),
                          "dual_objective": round(dual_obj, 2), "relative_duality_gap": gap,
@@ -199,5 +225,6 @@ def solve(lp) -> dict:
                          "verified": row_viol < 1e-4 and col_viol < 1e-4 and gap < 1e-7},
         "prices": [{"node": n, "hour": t, "price_per_mwh": round(p, 3)} for (n, t), p in price.items()],
         "generation": generation, "flows": flows, "binding_ramps": ramps, "unserved": unserved,
+        "demand_response": demand_response,
     })
     return out

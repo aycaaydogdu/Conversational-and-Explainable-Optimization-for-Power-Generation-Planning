@@ -146,7 +146,7 @@ h3.sec{font:600 15px "Red Hat Display";margin:16px 0 8px}
       </div>
       <div id="pane"></div>
     </div>
-    <p class="note">Sayılar, onaydan sonra çözücünün döndürdüğü kanıttan gelir. Örnek CSV dosyaları sentetiktir. Hat çizimi yalnızca kanıtta akış varsa görünür.</p>
+    <p class="note">Sayılar, onaydan sonra çözücünün döndürdüğü kanıttan gelir. Örnek CSV dosyaları sentetiktir. Hatlar ve kapasiteleri sistem verisindeki lines.csv dosyasından gelir. Akış ve tıkanma çözümden sonra görünür.</p>
   </section>
 </main>
 <script>
@@ -156,9 +156,10 @@ const REGION_NAMES = {
   EGE: "Ege", AKD: "Akdeniz", DOG: "Doğu Anadolu", GDO: "Güneydoğu Anadolu",
   MAR: "Marmara", KAR: "Karadeniz", ICA: "İç Anadolu",
 };
+// Rough geographic layout of Turkey's regions (x: west to east, y: north to south)
 const POS = {
-  MAR: [.18, .16], EGE: [.34, .58], AKD: [.48, .78], ICA: [.56, .32],
-  KAR: [.74, .12], GDO: [.70, .66], DOG: [.90, .30],
+  MAR: [.08, .14], EGE: [.05, .80], AKD: [.34, .94], ICA: [.38, .50],
+  KAR: [.62, .06], GDO: [.74, .94], DOG: [.96, .46],
 };
 const MAP_LABEL = {
   EGE: "Ege", AKD: "Akdeniz", DOG: "Doğu", GDO: "Güneydoğu",
@@ -456,16 +457,26 @@ function renderPlanToggle() {
 function renderLegend(ev, hasFlows) {
   const items = [`<span><i style="background:var(--blue)"></i>Talep</span>`];
   if (ev?.generation) items.push(`<span><i style="background:var(--ink)"></i>Üretim</span>`);
-  if (hasFlows) items.push(`<span><i style="background:var(--mag)"></i>Bağlayıcı hat</span>`);
+  if (hasFlows) {
+    items.push(`<span><i style="background:var(--blue)"></i>Hat akışı</span>`);
+    items.push(`<span><i style="background:var(--mag)"></i>Tıkanan hat</span>`);
+  }
   else if ((ev?.unserved || []).length) items.push(`<span><i style="background:var(--mag)"></i>Karşılanamayan</span>`);
   $("legend").innerHTML = items.join("");
 }
 
-function lineEnds(flows) {
+function lineEnds(pi, flows) {
   const ends = new Map();
+  (pi?.lines || []).forEach(line => {
+    if (line.line_id && line.from_region && line.to_region) {
+      ends.set(line.line_id, [line.from_region, line.to_region, Number(line.capacity_mw)]);
+    }
+  });
   (flows || []).forEach(flow => {
     const parts = String(flow.direction || "").split("->");
-    if (parts.length === 2 && parts[0] && parts[1]) ends.set(flow.line_id, parts);
+    if (!ends.has(flow.line_id) && parts.length === 2 && parts[0] && parts[1]) {
+      ends.set(flow.line_id, [parts[0], parts[1], Number(flow.capacity_mw)]);
+    }
   });
   return ends;
 }
@@ -483,14 +494,14 @@ function draw() {
     return;
   }
   const codes = regionsOf(pi);
-  const mapH = H * 0.56;
-  const chartTop = H * 0.62;
+  const mapH = H * 0.6;
+  const chartTop = H * 0.68;
   const hour = state.hour;
   const demand = demandRow(pi, hour);
   const generated = ev ? generationByRegion(ev, hour) : {};
   const regionalPrices = ev ? pricesAt(ev, hour).filter(row => row.node !== "SYSTEM") : [];
   const priceByNode = Object.fromEntries(regionalPrices.map(row => [row.node, row.price_per_mwh]));
-  const ends = lineEnds(ev?.flows);
+  const ends = lineEnds(pi, ev?.flows);
   const selectedFlows = flowsAt(ev, hour);
   const flowByLine = Object.fromEntries(selectedFlows.map(flow => [flow.line_id, flow]));
   const pos = {};
@@ -506,8 +517,8 @@ function draw() {
   ).join("")}</defs>`;
 
   ends.forEach((pair, lineId) => {
-    const flow = flowByLine[lineId];
-    if (!flow || !pos[pair[0]] || !pos[pair[1]]) return;
+    if (!pos[pair[0]] || !pos[pair[1]]) return;
+    const flow = flowByLine[lineId] || {flow_mw: 0, capacity_mw: pair[2], direction: "", congested: false};
     let [a, b] = pair;
     const direction = String(flow.direction || "");
     if (direction && direction !== `${a}->${b}` && direction === `${b}->${a}`) [a, b] = [b, a];
@@ -528,7 +539,7 @@ function draw() {
     const nx = -uy;
     const ny = ux;
     const sg = ny > 0 ? -1 : 1;
-    const label = `${num(mw, 1)} / ${num(cap, 1)}${narrow ? "" : " MW"}`;
+    const label = ev ? `${num(mw, 1)} / ${num(cap, 1)}${narrow ? "" : " MW"}` : `${num(cap, 0)}${narrow ? "" : " MW"}`;
     html += `<text x="${(x1 + x2) / 2 + nx * 14 * sg}" y="${(y1 + y2) / 2 + ny * 14 * sg}" text-anchor="middle" font-size="12" fill="${bind ? "var(--mag)" : "var(--mute)"}" font-weight="${bind ? 600 : 400}">${esc(label)}</text>`;
   });
 
@@ -583,7 +594,7 @@ function draw() {
     html += `<text x="${x}" y="${H - 2}" text-anchor="middle" font-size="11" fill="var(--mute)" stroke-width="3">${h}</text>`;
   });
   svg.innerHTML = html;
-  renderLegend(ev, ends.size > 0);
+  renderLegend(ev, ends.size > 0 && !!ev);
 }
 
 function plantTable(ev, hour) {

@@ -33,6 +33,7 @@ PLANT_NUMBERS = (
     "ramp_down_mw_per_h", "cost_per_mwh",
 )
 
+LINE_COLUMNS = ("line_id", "from_region", "to_region", "capacity_mw")
 
 def csv_rows(contents, name, required_columns):
     try:
@@ -90,6 +91,28 @@ def system_data():
             raise ValueError(f"Minimum output exceeds maximum output for {plant_id}")
     return regions, plants
 
+
+def system_lines(regions):
+    """Transmission lines from lines.csv. No file means the single-node model."""
+    path = SYSTEM_DATA / "lines.csv"
+    if not path.is_file():
+        return []
+    lines = index_rows(csv_rows(
+        path.read_bytes(), "lines.csv", LINE_COLUMNS
+    ), "line_id")
+    pairs = set()
+    for line_id, line in lines.items():
+        a, b = line["from_region"], line["to_region"]
+        if a not in regions or b not in regions:
+            raise ValueError(f"Unknown region on line {line_id}")
+        if a == b:
+            raise ValueError(f"Line {line_id} connects a region to itself")
+        pair = frozenset((a, b))
+        if pair in pairs:
+            raise ValueError(f"Duplicate line between {a} and {b}")
+        pairs.add(pair)
+        line["capacity_mw"] = nonnegative_number(line["capacity_mw"], f"{line_id}.capacity_mw")
+    return [{field: line[field] for field in LINE_COLUMNS} for line in lines.values()]
 
 def demand_by_hour(contents, regions):
     seen = set()
@@ -151,7 +174,7 @@ def validate_output(plant, value):
     return output
 
 
-def prepare_review(decision, inputs, regions, totals, by_region):
+def prepare_review(decision, inputs, regions, totals, by_region, lines=()):
     blank = {plant_id for plant_id, plant in inputs.items() if plant["initial_output_mw"] is None}
     supplied = {entry.plant_id: entry.mw for entry in decision.initial_outputs}
     if len(supplied) != len(decision.initial_outputs) or supplied.keys() != blank:
@@ -169,19 +192,23 @@ def prepare_review(decision, inputs, regions, totals, by_region):
             revised = totals[hour] + changed * (scenario.demand_change_percent / 100)
             if not math.isfinite(revised):
                 raise ValueError("Scenario demand exceeds the numerical range")
-    return {
-        "planning_input": {
-            "hours": list(HOURS), "interval_hours": 1, "currency": CURRENCY,
-            "demand_mw_by_hour": totals, "demand_mw_by_region_by_hour": by_region,
-            "plants": list(inputs.values()),
-            "provenance": {
-                "plants": "plants.csv", "demand": "demand.csv", "availability": "plant_state.csv",
-                "initial_output_mw": {
-                    plant_id: "conversation" if plant_id in blank else "plant_state.csv"
-                    for plant_id in inputs
-                },
+    planning_input = {
+        "hours": list(HOURS), "interval_hours": 1, "currency": CURRENCY,
+        "demand_mw_by_hour": totals, "demand_mw_by_region_by_hour": by_region,
+        "plants": list(inputs.values()),
+        "provenance": {
+            "plants": "plants.csv", "demand": "demand.csv", "availability": "plant_state.csv",
+            "initial_output_mw": {
+                plant_id: "conversation" if plant_id in blank else "plant_state.csv"
+                for plant_id in inputs
             },
         },
+    }
+    if lines:
+        planning_input["lines"] = [dict(line) for line in lines]
+        planning_input["provenance"]["lines"] = "lines.csv"
+    return {
+        "planning_input": planning_input,
         "scenario_request": scenario.model_dump() if scenario else None,
     }
 
@@ -337,6 +364,7 @@ async def dispatch(
     """Prepare a review or return an OpenAI-generated clarification question."""
     try:
         regions, plants = await run_in_threadpool(system_data)
+        lines = await run_in_threadpool(system_lines, regions)
     except (OSError, ValueError) as exc:
         raise HTTPException(503, "System CSV configuration is missing or invalid") from exc
 
@@ -361,7 +389,9 @@ async def dispatch(
             plant_id for plant_id, plant in inputs.items() if plant["initial_output_mw"] is None
         ),
         "currency": CURRENCY,
+        "network": "regional" if lines else "single_node",
     }
+
     try:
         decision = await clarify([*prior, Turn(role="user", content=message)], context)
     except OpenAIConfigurationError as exc:
@@ -373,7 +403,7 @@ async def dispatch(
         return {"status": decision.status, "message": decision.message}
 
     try:
-        review = prepare_review(decision, inputs, regions, totals, by_region)
+        review = prepare_review(decision, inputs, regions, totals, by_region, lines)
     except ValueError as exc:
         raise HTTPException(422, f"Planning input was rejected: {exc}") from exc
     return {
