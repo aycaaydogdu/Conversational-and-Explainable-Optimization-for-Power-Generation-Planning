@@ -1,8 +1,7 @@
 """Download one day of real Turkish market data from the EPİAŞ Transparency Platform.
 
-    export EPIAS_USERNAME="you@example.com"     # free account: https://kayit.epias.com.tr
-    export EPIAS_PASSWORD="..."
     python tools/real_data/epias_fetch.py 2026-12-01
+    (asks for your EPİAŞ e-mail and password; or set EPIAS_USERNAME / EPIAS_PASSWORD)
 
 Writes data/real/raw/<date>/ :
     consumption.csv   hour, consumption_mw            real-time consumption (published ~2 h late)
@@ -23,10 +22,12 @@ from __future__ import annotations
 
 import argparse
 import csv
+import getpass
 import datetime as dt
 import json
 import os
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -91,10 +92,19 @@ def main(argv=None) -> int:
     day = dt.date.fromisoformat(a.date)
     user, pw = os.environ.get("EPIAS_USERNAME"), os.environ.get("EPIAS_PASSWORD")
     if not user or not pw:
-        print("Set EPIAS_USERNAME and EPIAS_PASSWORD (a free Transparency Platform account).",
+        if not sys.stdin.isatty():
+            print("Set EPIAS_USERNAME and EPIAS_PASSWORD (a free Transparency Platform account).",
+                  file=sys.stderr)
+            return 2
+        # Here we ask in the terminal, so no quoting is needed; the password is not echoed
+        user = user or input("EPİAŞ e-posta: ").strip()
+        pw = pw or getpass.getpass("EPİAŞ şifre (yazarken görünmez): ")
+    try:
+        tgt = get_tgt(user, pw)
+    except urllib.error.HTTPError as e:
+        print(f"EPİAŞ girişi başarısız (HTTP {e.code}). E-posta/şifreyi ve hesabın onaylandığını kontrol edin.",
               file=sys.stderr)
-        return 2
-    tgt = get_tgt(user, pw)
+        return 3
     out = Path(a.out) / a.date
 
     cons = sorted((hour_of(i), float(i["consumption"])) for i in post(tgt, SERVICES["consumption"], day))

@@ -142,3 +142,15 @@ def test_fetch_needs_credentials(monkeypatch, capsys):
     monkeypatch.delenv("EPIAS_USERNAME", raising=False)
     monkeypatch.delenv("EPIAS_PASSWORD", raising=False)
     assert epias_fetch.main(["2099-01-01"]) == 2
+
+
+# ---------------------------------------------------------------- calibration steps
+def test_calibration_runs_all_steps_and_keeps_tables(tmp_path):
+    import calibrate
+    before = {p.name: p.read_text() for p in build_case.ASSUME.glob("*.csv")}
+    assert calibrate.main([DAY, "--raw", str(FIXTURE), "--out", str(tmp_path)]) == 0
+    res = json.loads((tmp_path / "calibration.json").read_text())
+    assert [r["step"] for r in res] == [0, 1, 2, 3]
+    assert all(r["lp_status"] == "optimal" and r["verified"] for r in res)
+    assert res[3]["price_mae"] <= res[2]["price_mae"]          # the fitted step never does worse
+    assert {p.name: p.read_text() for p in build_case.ASSUME.glob("*.csv")} == before

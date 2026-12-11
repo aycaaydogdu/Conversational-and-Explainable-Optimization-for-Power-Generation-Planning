@@ -75,6 +75,29 @@ yeterli. Kod değişmez.
   dağılımdan farklı paylaştırması bu yakınlıktan kaynaklanabilir. İlk gerçek karşılaştırmada
   bakılacak ilk yer burasıdır.
 
+## İlk gerçek sonuçlar (Aralık 2026)
+
+`calibrate.py`, varsayımları her adımda tek tek değiştirip fiyat hatasını ölçer.
+Ayarlar 10 Aralık'ta bulundu ve aynı haliyle 6, 8 ve 9 Aralık'a uygulandı.
+
+| Gün | Ham varsayımlar | 10 Aralık ayarları | Not |
+|---|---|---|---|
+| 6 Ara (Cmt) | %20,1 | %11,2 | test günü |
+| 8 Ara (Sal) | %25,3 | %13,4 | test günü |
+| 9 Ara (Çar) | %21,4 | %14,0 | test günü |
+| 10 Ara (Per) | %26,9 | %11,6 | ayar günü |
+
+Değer: ortalama saatlik |LP fiyatı − PTF|, ortalama PTF'nin yüzdesi olarak.
+Ayarlar: (1) kömür ve linyitte kullanılabilir kapasite = o günün en yüksek gerçek üretimi × 1,03
+(EPİAŞ'ın gün öncesi yayınladığı emre amade kapasitenin yerine geçen bir yaklaşım);
+(2) ithal kömür 110 $/t; (3) gaz maliyeti × 1,34.
+Kalan zayıflıklar: tavana (4.500 TL/MWh) çıkan saatler yakalanmıyor; hafta sonunda model gazı
+gerçekten az kullanıyor. Gaz filosunu daha fazla verim kademesine bölmek sıradaki adım.
+
+```bash
+python tools/real_data/calibrate.py 2026-12-10 --validate 2026-12-06 2026-12-08 2026-12-09
+```
+
 ## Testteki sentetik gün
 
 `tests/fixtures/real_data_synthetic/2099-01-01` gerçek veri değildir. Yalnızca betiklerin
