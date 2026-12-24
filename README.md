@@ -12,9 +12,9 @@ The conversation does not invent numbers. OpenAI only turns the transcript into 
 4. `POST /dispatch/solve` loads that exact review, builds the LP in `backend/model.py`, and solves it in `backend/solver.py`.
 5. A what-if or why-not request is solved twice: the confirmed baseline, then a copy produced by `backend/scenarios.py`. The response includes the cost and per-plant energy difference. A repair request solves one flexible plan and allows unmet demand at the stated penalty.
 
-A baseline, what-if, or why-not plan is solved in **strict** mode: unmet demand makes the LP infeasible. A repair plan is solved in **flexible** mode: unmet demand is a variable priced at the shortfall penalty.
+A baseline, what-if, or why-not plan is solved in **strict** mode: unmet demand makes the LP infeasible. A repair plan in **flexible** mode first minimizes unmet MWh within the approved hours and then minimizes cost at that minimum. The penalty still enters reported cost. Shortfall outside the approved interval is forbidden. Surplus production or a shortfall outside the interval can make a repair infeasible.
 
-Without transmission lines, the LP treats the system as one node and balances `demand_mw_by_hour`. Regional balances, line flows, and congestion are built only when `planning_input` contains `lines`. The HTTP layer does not load a lines file, so the API currently solves the single-node model. Regional demand is still stored on the review.
+Without transmission lines, the LP treats the system as one node and balances `demand_mw_by_hour`. Regional balances, line flows, and congestion are built only when `planning_input` contains `lines`. The HTTP layer loads `lines.csv` when present in the system data directory.
 
 ## Layout
 
@@ -72,7 +72,7 @@ The dispatch console is at [http://127.0.0.1:8000/](http://127.0.0.1:8000/). The
 
 Open the root URL in the browser. `frontend/bitirme_basic_ui.html` is the page the API returns. Loading that file from disk is only a fallback: the script then posts to `http://127.0.0.1:8000`.
 
-The console loads `data/examples/demand.csv` and `data/examples/plant_state.csv` through `GET /examples/{filename}`. After a confirmed review, cost, generation, prices, and the comparison come from `/dispatch/solve`. A line is drawn only when the evidence contains a flow. This API does not load a lines file, so the map stays a single node.
+The console loads `data/examples/demand.csv` and `data/examples/plant_state.csv` through `GET /examples/{filename}`. After a confirmed review, cost, generation, prices, and the comparison come from `/dispatch/solve`. A line is drawn only when the evidence contains a flow. The sample network has regional transmission lines.
 
 ## Data
 
@@ -92,6 +92,14 @@ Uploaded `demand.csv` needs one row for every region and every hour from 0 throu
 
 ```text
 hour,region_code,demand_mw
+```
+
+The existing three-column format treats `demand_mw` as the full load to scale. For thermal dispatch, include a fourth column `gross_demand_mw` for every row. The solver balances `demand_mw` (residual load), while a demand change adds `gross_demand_mw * percent / 100` to that residual. Non-dispatchable generation and net imports stay fixed. Changes producing negative regional residuals are rejected because the LP has no spill variable.
+
+For the ENS491 energy test pack, extract a single case from `regional.csv` to retain both columns. Use the matching system and plant state.
+
+```sh
+awk -F, 'NR == 1 || $1 == "1208_S00"' regional.csv > 1208_S00-demand.csv
 ```
 
 Uploaded `plant_state.csv` needs every plant in `plants.csv`, and no others:
@@ -184,6 +192,8 @@ alternative = solve(build_model(changed))
 | `provenance` | Returned unchanged on the result |
 | `lines` | Optional. `[{line_id, from_region, to_region, capacity_mw}]`. Present: regional model. Absent: one `SYSTEM` node |
 | `mode` | `"flexible"` (default) or `"strict"` |
+| `gross_demand_mw_by_region_by_hour` | Optional gross load for percentage changes, same keys as regional demand |
+| `shortfall_hours` | Hours where a flexible plan may leave demand unmet. Defaults to all hours for direct LP calls |
 | `voll_per_mwh` | Penalty for unmet demand in flexible mode. Default `25000` |
 
 Invalid input raises `PlanningInputError`. An invalid scenario raises `ScenarioError`. Both messages are safe to show to the user.
@@ -208,7 +218,7 @@ The conversation layer exposes three of these, through `scenario_request.kind`:
 | `why_not` | Force one plant to at least `minimum_output_mw` on that interval | Strict baseline and a `force_output` alternative |
 | `repair` | Allow unmet demand at `shortfall_penalty_per_mwh` | One flexible plan. No alternative |
 
-Only one scenario is confirmed per review.
+Only one scenario is confirmed per review. A forced minimum exceeding available capacity makes the alternative infeasible. If either plan is infeasible the comparison returns a null cost difference and an empty energy difference map.
 
 ## Solver evidence
 
@@ -229,7 +239,9 @@ Only one scenario is confirmed per review.
 | `warnings` | Soft input problems, such as an hour whose demand exceeds available capacity |
 | `provenance` | Copied from the planning input |
 
-`verified` is true when constraint violations are under `1e-4` and the relative duality gap is under `1e-7`. In a regional model, a second HiGHS pass keeps the optimal cost and minimizes total absolute flow, so equal prices do not produce arbitrary circulating flows.
+`verified` is true when constraint violations are under `1e-4` and the relative duality gap is under `1e-7`. In a regional model, a final HiGHS pass keeps the optimal cost and minimizes total absolute flow, so equal prices do not produce arbitrary circulating flows.
+
+In flexible mode, the duality gap verifies the cost LP at minimum total shortfall. The reported balance prices include the effect of demand on minimum shortfall from the first solve and on the local shortfall bound. They are local sensitivities. At a change of operating regime, a finite load increase can have a different cost.
 
 ## Tests
 

@@ -750,6 +750,14 @@ function renderSide() {
 function reviewCard(data) {
   const pi = data.planning_input;
   const lines = scenarioFacts(data.scenario_request);
+  if (data.scenario_request?.kind === "what_if") {
+    lines.push(pi.gross_demand_mw_by_region_by_hour
+      ? "Yüzde değişimi brüt tüketime uygulanır. Diğer kaynakların üretimi ve net ithalat sabit kalır."
+      : "Brüt tüketim sütunu yok. Yüzde değişimi demand_mw değerlerine uygulanır.");
+  }
+  if (data.scenario_request?.kind === "repair") {
+    lines.push("Yalnızca seçilen saatlerde açığa izin verilir. Önce açık, sonra maliyet en aza indirilir.");
+  }
   lines.push(`${pi.plants.length} santral, ${regionsOf(pi).length} bölge, saat 0–24, ${pi.currency}.`);
   const source = pi.provenance?.initial_output_mw || {};
   const spoken = pi.plants.filter(plant => source[plant.plant_id] === "conversation");
@@ -792,8 +800,9 @@ function factLines(result) {
 
 function resultSteps(result) {
   const baseline = result.baseline || {};
-  const verified = baseline.verification?.verified === true;
-  const infeasible = baseline.status === "infeasible";
+  const plans = [baseline, result.alternative].filter(Boolean);
+  const verified = plans.every(plan => plan.verification?.verified === true);
+  const infeasible = plans.some(plan => plan.status === "infeasible");
   return steps([
     {label: "Girdi", on: true},
     {label: "Netleştirme", on: true},

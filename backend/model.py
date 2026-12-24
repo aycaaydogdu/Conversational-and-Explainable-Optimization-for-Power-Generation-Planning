@@ -19,6 +19,7 @@ INPUT CONTRACT (the confirmed dict that api.py sends, see "Efe için" note)
     lines                         [{line_id, from_region, to_region, capacity_mw}, ...]
     mode                          "flexible" (default) | "strict"
     voll_per_mwh                  cost of unserved demand, default 25000
+    shortfall_hours               flexible mode only, defaults to all planning hours
 
 HOW THE NETWORK IS MODELLED
   - No `lines` given  -> "system" mode: one balance per hour with demand_mw_by_hour
@@ -27,8 +28,8 @@ HOW THE NETWORK IS MODELLED
                          demand_mw_by_region_by_hour, flows limited by line capacity.
 
 MODES
-  - flexible: unserved demand u is allowed at VOLL, so the model always solves and
-    the result shows where and when demand cannot be met (feasibility diagnosis).
+  - flexible: minimise total unserved energy in authorised hours, then cost.
+    Excess generation and shortages outside those hours can still be infeasible.
   - strict:   no unserved demand; if demand cannot be met, the LP is infeasible.
 
 Each constraint group is its own function below. New groups (reserve, hydro budget,
@@ -144,6 +145,13 @@ def validate(planning_input: dict) -> dict:
             raise PlanningInputError(
                 f"Plant {pid}: initial output {q['initial_output_mw']} MW is outside "
                 f"[{q['p_min_mw']}, {q['p_max_mw']}] MW")
+        for hour, minimum in q["min_output_by_hour"].items():
+            if hour not in hours or not np.isfinite(minimum) or minimum < 0:
+                raise PlanningInputError(f"Plant {pid}: invalid minimum for hour {hour}")
+            capacity = q["p_max_mw"] if q["available"] else 0.0
+            if minimum > capacity:
+                warnings.append(f"Plant {pid}, hour {hour}: requested minimum {minimum:g} MW "
+                                f"exceeds available capacity {capacity:g} MW")
         if regions and q["region_code"] not in regions:
             warnings.append(f"Plant {pid} is in region {q['region_code']}, which has no demand")
         plants.append(q)
@@ -176,9 +184,15 @@ def validate(planning_input: dict) -> dict:
     mode = pi.get("mode", "flexible")
     if mode not in ("flexible", "strict"):
         raise PlanningInputError("mode must be 'flexible' or 'strict'")
+    allowed = set(pi.get("shortfall_hours", hours))
+    if not allowed.issubset(hours):
+        raise PlanningInputError("Shortfall hours must lie within the planning horizon")
+    voll = float(pi.get("voll_per_mwh", DEFAULT_VOLL))
+    if mode == "flexible" and (not np.isfinite(voll) or voll <= 0):
+        raise PlanningInputError("Shortfall penalty must be finite and positive")
     return {"hours": hours, "total": {t: float(total[t]) for t in hours}, "by_region": by_region,
             "regions": regions, "plants": plants, "lines": lines, "mode": mode,
-            "voll": float(pi.get("voll_per_mwh", DEFAULT_VOLL)),
+            "voll": voll, "shortfall_hours": allowed,
             "currency": pi.get("currency", "TRY"), "provenance": pi.get("provenance", {}),
             "warnings": warnings}
 
@@ -218,8 +232,12 @@ def _add_generation(b, v):
     for g in v["plants"]:
         lo, hi = (g["p_min_mw"], g["p_max_mw"]) if g["available"] else (0.0, 0.0)
         for t in v["hours"]:
-            forced = g["min_output_by_hour"].get(t, 0.0) if g["available"] else 0.0
-            b.col("p", (g["plant_id"], t), g["cost_per_mwh"], max(lo, min(forced, hi)), hi)
+            key = (g["plant_id"], t)
+            j = b.col("p", key, g["cost_per_mwh"], lo, hi)
+            # A conflicting request must make the counterfactual infeasible.
+            forced = g["min_output_by_hour"].get(t, 0.0)
+            if forced > lo:
+                b.row("forced_min", key, forced, INF, [(j, 1.0)])
 
 
 def _add_flows(b, v):
@@ -233,7 +251,8 @@ def _add_unserved(b, v, nodes, demand):
     # Here we add u[n,t]: demand we fail to serve, priced at VOLL (flexible mode only)
     for n in nodes:
         for t in v["hours"]:
-            b.col("u", (n, t), v["voll"], 0.0, demand[(n, t)])
+            limit = demand[(n, t)] if t in v["shortfall_hours"] else 0.0
+            b.col("u", (n, t), v["voll"], 0.0, limit)
 
 
 # ---------------------------------------------------------------- constraints

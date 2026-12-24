@@ -114,9 +114,12 @@ def system_lines(regions):
         line["capacity_mw"] = nonnegative_number(line["capacity_mw"], f"{line_id}.capacity_mw")
     return [{field: line[field] for field in LINE_COLUMNS} for line in lines.values()]
 
-def demand_by_hour(contents, regions):
+
+def read_demand(contents, regions):
+    """Return net totals, net by region and optionally gross load by region."""
     seen = set()
     by_region = {hour: {} for hour in HOURS}
+    gross = {hour: {} for hour in HOURS}
     for row in csv_rows(contents, "demand.csv", ("hour", "region_code", "demand_mw")):
         hour = int(row["hour"])
         region = row["region_code"]
@@ -125,6 +128,8 @@ def demand_by_hour(contents, regions):
             raise ValueError(f"Invalid or duplicate demand entry: hour {hour}, region {region}")
         seen.add(key)
         by_region[hour][region] = nonnegative_number(row["demand_mw"], f"demand at {key}")
+        if "gross_demand_mw" in row:
+            gross[hour][region] = nonnegative_number(row["gross_demand_mw"], f"gross demand at {key}")
     missing = {(hour, region) for hour in HOURS for region in regions} - seen
     if missing:
         hour, region = min(missing)
@@ -132,6 +137,14 @@ def demand_by_hour(contents, regions):
     totals = {hour: sum(values.values()) for hour, values in by_region.items()}
     if not all(math.isfinite(total) for total in totals.values()):
         raise ValueError("Hourly demand totals must be finite")
+    if gross[0] and not all(math.isfinite(sum(row.values())) for row in gross.values()):
+        raise ValueError("Gross demand totals must be finite")
+    return totals, by_region, gross if gross[0] else None
+
+
+def demand_by_hour(contents, regions):
+    """Preserve the two-value interface used by older callers."""
+    totals, by_region, _ = read_demand(contents, regions)
     return totals, by_region
 
 
@@ -174,7 +187,7 @@ def validate_output(plant, value):
     return output
 
 
-def prepare_review(decision, inputs, regions, totals, by_region, lines=()):
+def prepare_review(decision, inputs, regions, totals, by_region, lines=(), gross=None):
     blank = {plant_id for plant_id, plant in inputs.items() if plant["initial_output_mw"] is None}
     supplied = {entry.plant_id: entry.mw for entry in decision.initial_outputs}
     if len(supplied) != len(decision.initial_outputs) or supplied.keys() != blank:
@@ -188,7 +201,8 @@ def prepare_review(decision, inputs, regions, totals, by_region, lines=()):
         raise ValueError("Unknown scenario plant")
     if scenario and scenario.kind == "what_if":
         for hour in range(scenario.start_hour, scenario.end_hour_exclusive):
-            changed = totals[hour] if scenario.region_code is None else by_region[hour][scenario.region_code]
+            basis = (gross or by_region)[hour]
+            changed = sum(basis.values()) if scenario.region_code is None else basis[scenario.region_code]
             revised = totals[hour] + changed * (scenario.demand_change_percent / 100)
             if not math.isfinite(revised):
                 raise ValueError("Scenario demand exceeds the numerical range")
@@ -204,6 +218,9 @@ def prepare_review(decision, inputs, regions, totals, by_region, lines=()):
             },
         },
     }
+    if gross is not None:
+        planning_input["gross_demand_mw_by_region_by_hour"] = gross
+        planning_input["provenance"]["gross_demand_mw"] = "demand.csv"
     if lines:
         planning_input["lines"] = [dict(line) for line in lines]
         planning_input["provenance"]["lines"] = "lines.csv"
@@ -297,6 +314,7 @@ def compare_results(baseline, alternative):
     base = baseline.get("summary") or {}
     alt = alternative.get("summary") or {}
     base_cost, alt_cost = base.get("total_cost"), alt.get("total_cost")
+    comparable = base_cost is not None and alt_cost is not None
     base_energy = base.get("energy_mwh_by_plant") or {}
     alt_energy = alt.get("energy_mwh_by_plant") or {}
     return {
@@ -306,7 +324,7 @@ def compare_results(baseline, alternative):
         "energy_mwh_difference_by_plant": {
             plant_id: round(alt_energy.get(plant_id, 0.0) - base_energy.get(plant_id, 0.0), 3)
             for plant_id in sorted(set(base_energy) | set(alt_energy))
-        },
+        } if comparable else {},
     }
 
 
@@ -315,7 +333,7 @@ def execute(review):
     solve = downstream_function("solver", "solve")
     PlanningInputError = downstream_function("model", "PlanningInputError")
     scenario = review["scenario_request"]
-    planning_input = review["planning_input"]
+    planning_input = dict(review["planning_input"])
     for field in ("demand_mw_by_hour", "demand_mw_by_region_by_hour"):
         planning_input[field] = {int(hour): value for hour, value in planning_input[field].items()}
     try:
@@ -325,6 +343,10 @@ def execute(review):
     planning_input["mode"] = mode
     if voll is not None:
         planning_input["voll_per_mwh"] = voll
+        start, end = scenario["start_hour"], scenario["end_hour_exclusive"]
+        if not 0 <= start < end <= 24:
+            raise HTTPException(422, "Invalid shortfall interval")
+        planning_input["shortfall_hours"] = list(range(start, end))
 
     rejected = (PlanningInputError,)
     build_scenario = None
@@ -378,7 +400,7 @@ async def dispatch(
             expected = "user" if index % 2 == 0 else "assistant"
             if turn.role != expected or not turn.content.strip() or len(turn.content) > 4000:
                 raise ValueError("History must alternate user messages and assistant questions")
-        totals, by_region = demand_by_hour(demand_csv, regions)
+        totals, by_region, gross = read_demand(demand_csv, regions)
         inputs = read_plants(state_csv, plants)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -403,7 +425,7 @@ async def dispatch(
         return {"status": decision.status, "message": decision.message}
 
     try:
-        review = prepare_review(decision, inputs, regions, totals, by_region, lines)
+        review = prepare_review(decision, inputs, regions, totals, by_region, lines, gross)
     except ValueError as exc:
         raise HTTPException(422, f"Planning input was rejected: {exc}") from exc
     return {

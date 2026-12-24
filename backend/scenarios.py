@@ -26,6 +26,7 @@ SCENARIO REQUEST
 from __future__ import annotations
 
 import copy
+import math
 
 
 class ScenarioError(ValueError):
@@ -53,24 +54,42 @@ def _hours(pi, change):
 def _demand_change(pi, ch):
     # Here we scale demand by `percent` in the chosen hours and regions and keep the
     # hourly totals equal to the sum of the regions.
-    f = 1 + float(ch["percent"]) / 100
+    change = float(ch["percent"]) / 100
+    if not math.isfinite(change) or change < -1:
+        raise ScenarioError("Demand change must be finite and at least -100%")
     regions = ch.get("regions")
     by_region = {int(t): r for t, r in pi["demand_mw_by_region_by_hour"].items()}
     total = {int(t): float(v) for t, v in pi["demand_mw_by_hour"].items()}
+    gross = {int(t): r for t, r in pi.get("gross_demand_mw_by_region_by_hour", {}).items()}
     known = {z for r in by_region.values() for z in r}
     if regions:
         bad = [z for z in regions if z not in known]
         if bad:
             raise ScenarioError(f"Unknown regions: {bad}")
     for t in _hours(pi, ch):
-        if regions is None:
-            total[t] *= f
-        if t in by_region:
-            for z in by_region[t]:
-                if regions is None or z in regions:
-                    by_region[t][z] = float(by_region[t][z]) * f
-            if regions is not None:
-                total[t] = sum(float(v) for v in by_region[t].values())
+        if gross and set(gross.get(t, {})) != set(by_region.get(t, {})):
+            raise ScenarioError(f"Gross demand must cover every region in hour {t}")
+        if not by_region.get(t):
+            if gross or regions is not None:
+                raise ScenarioError(f"Regional demand missing in hour {t}")
+            total[t] *= 1 + change
+            continue
+        for z, net in by_region[t].items():
+            if regions is not None and z not in regions:
+                continue
+            # Hold non-dispatchable supply and net imports fixed.
+            basis = float(gross[t][z]) if gross else float(net)
+            delta = basis * change
+            revised = float(net) + delta
+            if not math.isfinite(revised) or revised < -1e-9:
+                raise ScenarioError(f"Invalid net demand in {z}, hour {t}. "
+                                    "Surplus generation requires an explicit curtailment rule.")
+            by_region[t][z] = max(0.0, revised)
+            if gross:
+                gross[t][z] = basis + delta
+        total[t] = sum(by_region[t].values())
+    if gross:
+        pi["gross_demand_mw_by_region_by_hour"] = gross
     pi["demand_mw_by_region_by_hour"] = by_region
     pi["demand_mw_by_hour"] = total
 

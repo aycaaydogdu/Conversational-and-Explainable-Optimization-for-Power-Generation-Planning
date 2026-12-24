@@ -27,6 +27,7 @@ RESULT
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 import numpy as np
 import scipy.sparse as sp
@@ -74,10 +75,10 @@ def _solve_highs(c, A, row_lo, row_hi, col_lo, col_hi) -> dict:
 
 
 def _simplest_flows(lp, raw, rel_tol=1e-10) -> np.ndarray:
-    """Second stage: here we keep the cost at its optimum and minimise total |flow|.
+    """Final stage: keep cost at its optimum and minimise total |flow|.
 
     When neighbouring prices are equal, flows have many optimal values (even circular
-    ones). This picks the simplest pattern at the same cost; prices stay from stage one.
+    ones). This picks the simplest pattern at the same cost; prices stay from the cost solve.
     """
     fcols = [j for (g, _), j in lp.cols.items() if g == "f"]
     if not fcols:
@@ -109,22 +110,67 @@ def _dual_objective(lp, y) -> float:
 
 
 # ---------------------------------------------------------------- public entry point
+def _dispatch(lp):
+    """Minimise lost load before cost so a cheap penalty cannot buy avoidable cuts."""
+    if lp.mode == "strict":
+        return lp, _solve_highs(lp.c, lp.A, lp.row_lo, lp.row_hi, lp.col_lo, lp.col_hi)
+
+    shortage = np.zeros_like(lp.c)
+    for (group, _), j in lp.cols.items():
+        if group == "u":
+            shortage[j] = 1
+    first = _solve_highs(shortage, lp.A, lp.row_lo, lp.row_hi, lp.col_lo, lp.col_hi)
+    if first["status"] != "optimal":
+        return lp, first
+
+    # Keep the extra equality in the LP for dual verification and flow tie-breaking.
+    minimum = max(0.0, first["objective"])
+    lp = replace(lp, A=sp.vstack([lp.A, sp.csr_matrix(shortage)], format="csc"),
+                 row_lo=np.r_[lp.row_lo, minimum], row_hi=np.r_[lp.row_hi, minimum],
+                 row_names=lp.row_names + ["minimum_shortfall"],
+                 rows={**lp.rows, ("minimum_shortfall", ()): len(lp.row_lo)})
+    raw = _solve_highs(lp.c, lp.A, lp.row_lo, lp.row_hi, lp.col_lo, lp.col_hi)
+    if raw["status"] == "optimal":
+        # A demand change moves both the balance RHS and the minimum loss
+        # used as the cost LP's last RHS. Keep the original dual for its proof.
+        raw["loss_dual"] = first["row_dual"]
+        raw["loss_bound_dual"] = first["col_dual"]
+    raw["time_ms"] += first["time_ms"]
+    raw["iterations"] += first["iterations"]
+    return lp, raw
+
+
 def solve(lp) -> dict:
     """Here we solve the LP and return the evidence as a plain dict."""
-    raw = _solve_highs(lp.c, lp.A, lp.row_lo, lp.row_hi, lp.col_lo, lp.col_hi)
+    lp, raw = _dispatch(lp)
     out = {"status": raw["status"], "network": lp.network, "mode": lp.mode,
            "currency": lp.currency,
            "solver": {"name": raw["solver"], "time_ms": round(raw["time_ms"], 2),
                       "iterations": raw["iterations"]},
            "warnings": list(lp.warnings), "provenance": lp.provenance}
     if raw["status"] != "optimal":
-        if raw["status"] == "infeasible" and lp.mode == "strict":
-            out["hint"] = "Demand cannot be met. Re-build with mode='flexible' to see where and when."
+        if raw["status"] == "infeasible":
+            out["hint"] = ("No feasible dispatch. Check mandatory output, available capacity, "
+                           "ramp limits, line limits and the hours allowed for shortfall.")
         return out
 
     x = _simplest_flows(lp, raw)
     y, rc = raw["row_dual"], raw["col_dual"]
-    price = {(n, t): float(y[lp.rows[("balance", (n, t))]]) for n in lp.nodes for t in lp.hours}
+    price = {}
+    for n in lp.nodes:
+        for t in lp.hours:
+            i = lp.rows[("balance", (n, t))]
+            value = float(y[i])
+            if lp.mode == "flexible":
+                j = lp.cols[("u", (n, t))]
+                # Where allowed, u <= demand also moves with the load.
+                bound = lp.col_hi[j] > 0
+                loss_rate = raw["loss_dual"][i]
+                if bound:
+                    value += min(0.0, rc[j])
+                    loss_rate += min(0.0, raw["loss_bound_dual"][j])
+                value += y[-1] * loss_rate
+            price[n, t] = float(value)
 
     # --- generation with a state label per plant-hour
     generation = []
@@ -165,19 +211,22 @@ def solve(lp) -> dict:
 
     # --- unserved demand (flexible mode): this is the feasibility diagnosis
     unserved = []
+    lost_energy = 0.0
     if lp.mode == "flexible":
         for n in lp.nodes:
             for t in lp.hours:
                 u = float(x[lp.cols[("u", (n, t))]])
-                if u > 1e-3:
-                    unserved.append({"node": n, "hour": t, "unserved_mw": round(u, 3)})
+                lost_energy += float(u)
+                if u > TOL:
+                    unserved.append({"node": n, "hour": t, "unserved_mw": round(float(u), 6)})
 
     # --- verification: feasible within tolerance and provably optimal?
     Ax = lp.A @ x
     row_viol = float(max(np.max(lp.row_lo - Ax, initial=0), np.max(Ax - lp.row_hi, initial=0), 0))
     col_viol = float(max(np.max(lp.col_lo - x, initial=0), np.max(x - lp.col_hi, initial=0), 0))
     dual_obj = _dual_objective(lp, y)
-    gap = abs(raw["objective"] - dual_obj) / max(1.0, abs(raw["objective"]))
+    primal = float(lp.c @ x)
+    gap = abs(primal - dual_obj) / max(1.0, abs(primal))
     flows_changed = any(abs(x[j] - raw["x"][j]) > 1e-3 for (g, _), j in lp.cols.items() if g == "f")
 
     energy: dict[str, float] = {}
@@ -185,15 +234,15 @@ def solve(lp) -> dict:
         energy[r["plant_id"]] = energy.get(r["plant_id"], 0.0) + r["output_mw"]
     peak = max(price, key=price.get)
     out.update({
-        "summary": {"total_cost": round(raw["objective"], 2),
+        "summary": {"total_cost": round(primal, 2),
                     "energy_mwh_by_plant": {k: round(v, 3) for k, v in energy.items()},
                     "highest_price": {"node": peak[0], "hour": peak[1],
                                       "price_per_mwh": round(price[peak], 3)},
                     "congested_line_hours": sum(f["congested"] for f in flows),
                     "binding_ramp_limits": len(ramps),
-                    "unserved_mwh": round(sum(u["unserved_mw"] for u in unserved), 3)},
+                    "unserved_mwh": round(lost_energy, 6)},
         "verification": {"max_row_violation": row_viol, "max_bound_violation": col_viol,
-                         "primal_objective": round(raw["objective"], 2),
+                         "primal_objective": round(primal, 2),
                          "dual_objective": round(dual_obj, 2), "relative_duality_gap": gap,
                          "alternative_flow_patterns": flows_changed,
                          "verified": row_viol < 1e-4 and col_viol < 1e-4 and gap < 1e-7},
