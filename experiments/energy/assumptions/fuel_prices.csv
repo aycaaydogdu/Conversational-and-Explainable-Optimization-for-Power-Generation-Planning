@@ -1,0 +1,4 @@
+fuel,price,price_unit,mwh_th_per_unit,as_of,source
+gas,14330,TL/1000 Sm3,10.64,2026-04-04,"BOTAS elektrik uretim amacli tarife 12.000 TL/1000 Sm3 x 1,1942 (4 Nisan 2026 santrallere %19,42 zam, Bloomberg HT). 10,64 kWh/Sm3 donusumu EPDK kararindan. ARALIK 2026 TARIFESI BOTAS SITESINDEN TEYIT EDILMELI"
+import_coal,6615.7,TL/ton,6.978,2026-12-03,"130 USD/t termal komur (Tradingeconomics, Temmuz 2026) x 50,8851 TL/USD (TCMB, 3 Aralik 2026). 6.000 kcal/kg = 6,978 MWh_th/t"
+lignite,350,TL/MWh_th,1,2026-12-01,"VARSAYIM: kamuya acik maden-agzi linyit maliyeti bulunamadi"

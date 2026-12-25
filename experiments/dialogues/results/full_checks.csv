@@ -1,0 +1,25 @@
+id,category,expected,predicted,result,errors,validator,extra_initial_ids,unlisted_ids,missing_initial_ids,extra_scenario_fields,stop,ms
+Q01,baseline,ready,,truncated,,,,,,,limit,22985
+Q03,what_if,ready,,truncated,,,,,,,limit,15035
+Q04,what_if,ready,,truncated,,,,,,,limit,15985
+Q07,what_if,ready,ready,schema_rejected,demand_change_percent|end_hour_exclusive|minimum_output_mw|plant_id,"Value error, Scenario fields do not match the requested action",,,,minimum_output_mw|plant_id,eos,6145
+Q11,why_not,ready,ready,schema_rejected,demand_change_percent|kind|plant_id|region_code|shortfall_penalty_per_mwh|initial_outputs,"Value error, Scenario fields do not match the requested action",AKD_GAS_B|MAR_GAS_B,,,demand_change_percent|region_code|shortfall_penalty_per_mwh,eos,9097
+Q16,repair,ready,ready,schema_rejected,kind|plant_id|region_code|shortfall_penalty_per_mwh,"Value error, Scenario fields do not match the requested action",,,,plant_id|region_code,eos,6700
+Q18,correction,ready,,truncated,,,,,,,limit,20009
+Q25,missing_mw,ready,ready,schema_rejected,demand_change_percent|end_hour_exclusive|kind|minimum_output_mw|plant_id|region_code|shortfall_penalty_per_mwh|start_hour|initial_outputs,"Value error, Scenario fields do not match the requested action",,,EGE_GAS_A,demand_change_percent|end_hour_exclusive|kind|minimum_output_mw|plant_id|region_code|shortfall_penalty_per_mwh|start_hour,eos,18736
+Q29,clarify,needs_clarification,ready,schema_rejected,status|demand_change_percent|end_hour_exclusive|kind|minimum_output_mw|plant_id|region_code|shortfall_penalty_per_mwh|start_hour,"Value error, Scenario fields do not match the requested action",,,,demand_change_percent|end_hour_exclusive|kind|minimum_output_mw|plant_id|region_code|shortfall_penalty_per_mwh|start_hour,eos,8255
+Q30,clarify,needs_clarification,,truncated,,,,,,,limit,9724
+Q35,clarify,needs_clarification,ready,schema_rejected,status|end_hour_exclusive|kind|plant_id|region_code|start_hour|initial_outputs,"Value error, Scenario fields do not match the requested action",,,EGE_GAS_A,end_hour_exclusive|kind|plant_id|region_code|start_hour,eos,6300
+Q40,unsupported,unsupported,,truncated,,,,,,,limit,17695
+Q41,percentage,ready,,truncated,,,,,,,limit,14968
+Q42,percentage,ready,ready,schema_rejected,demand_change_percent|minimum_output_mw|plant_id|shortfall_penalty_per_mwh|start_hour,"Value error, Scenario fields do not match the requested action",,,,minimum_output_mw|plant_id|shortfall_penalty_per_mwh,eos,6162
+Q48,time_edge,ready,needs_clarification,schema_rejected,status|end_hour_exclusive|minimum_output_mw|plant_id|shortfall_penalty_per_mwh,"Value error, Scenario fields do not match the requested action",,,,minimum_output_mw|plant_id|shortfall_penalty_per_mwh,eos,9565
+Q49,time_edge,ready,ready,schema_rejected,minimum_output_mw|plant_id|shortfall_penalty_per_mwh,"Value error, Scenario fields do not match the requested action",,,,minimum_output_mw|plant_id|shortfall_penalty_per_mwh,eos,9252
+Q52,similar_id,ready,ready,schema_rejected,end_hour_exclusive|kind|plant_id|region_code|initial_outputs,"Value error, Scenario fields do not match the requested action",DOG_GAS_B,,,region_code,eos,9728
+Q56,revision,ready,needs_clarification,schema_rejected,status|demand_change_percent|minimum_output_mw|plant_id|shortfall_penalty_per_mwh,"Value error, Scenario fields do not match the requested action",,,,minimum_output_mw|plant_id|shortfall_penalty_per_mwh,eos,8278
+Q60,revision,ready,,truncated,,,,,,,limit,16999
+Q63,blank_input,ready,needs_clarification,schema_rejected,status|end_hour_exclusive|kind|plant_id|region_code|start_hour|initial_outputs,"Value error, Scenario fields do not match the requested action",,,,end_hour_exclusive|kind|plant_id|region_code|start_hour,eos,17887
+Q65,ambiguous,needs_clarification,,truncated,,,,,,,limit,22874
+Q75,authorization,needs_clarification,ready,schema_rejected,status|demand_change_percent|end_hour_exclusive|kind|minimum_output_mw|plant_id|region_code|shortfall_penalty_per_mwh|start_hour,"Value error, Scenario fields do not match the requested action",,,,demand_change_percent|end_hour_exclusive|kind|minimum_output_mw|plant_id|region_code|shortfall_penalty_per_mwh|start_hour,eos,8230
+Q84,blank_ambiguity,needs_clarification,ready,schema_rejected,status|end_hour_exclusive|kind|plant_id|region_code|start_hour,"Value error, Scenario fields do not match the requested action",,,GDO_GAS_B,end_hour_exclusive|kind|plant_id|region_code|start_hour,eos,6489
+Q100,outside_scope,unsupported,,truncated,,,,,,,limit,16747

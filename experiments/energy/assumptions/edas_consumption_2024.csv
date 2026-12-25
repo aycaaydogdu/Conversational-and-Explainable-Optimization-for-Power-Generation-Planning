@@ -1,0 +1,22 @@
+edas,total_twh,region_code,mapping_note
+Bogazici,29.27,MAR,"Istanbul Avrupa yakasi"
+AYEDAS,14.91,MAR,"Istanbul Anadolu yakasi"
+Trakya,11.56,MAR,
+Uludag,20.52,MAR,"Bursa, Balikesir, Canakkale, Yalova"
+Sakarya,21.46,MAR,"Sakarya, Kocaeli, Bolu, Duzce"
+Osmangazi,11.57,EGE,"Eskisehir, Afyon, Bilecik, Kutahya, Usak: illerin cogu Ege'de, YAKLASIK"
+GDZ,23.32,EGE,"Izmir, Manisa"
+ADM,11.78,EGE,"Aydin, Denizli, Mugla"
+Baskent,22.70,ICA,"Ankara ve Bati Karadeniz illeri: YAKLASIK"
+Meram,15.24,ICA,"Konya, Karaman, Aksaray, Nigde, Nevsehir, Kirsehir"
+KCETAS,4.37,ICA,"Kayseri"
+Camlibel,3.20,ICA,"Sivas, Tokat, Yozgat: YAKLASIK"
+Toroslar,36.90,AKD,"Adana, Mersin, Hatay, Osmaniye, Gaziantep, Kilis: Gaziantep/Kilis GDO'da, YAKLASIK"
+Akdeniz,12.80,AKD,"Antalya, Isparta, Burdur"
+AKEDAS,6.09,AKD,"Kahramanmaras, Adiyaman: YAKLASIK"
+Dicle,12.51,GDO,"Diyarbakir, Sanliurfa, Mardin, Batman, Siirt, Sirnak"
+Vangolu,2.64,DOG,
+Aras,2.94,DOG,
+Firat,3.90,DOG,"Elazig, Malatya, Bingol, Tunceli"
+Coruh,3.98,KAR,"Trabzon, Rize, Artvin, Giresun, Gumushane"
+Yesilirmak,7.38,KAR,"Samsun, Ordu, Corum, Amasya, Sinop"

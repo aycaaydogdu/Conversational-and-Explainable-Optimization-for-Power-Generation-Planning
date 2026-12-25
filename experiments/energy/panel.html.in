@@ -1,0 +1,85 @@
+<!DOCTYPE html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ENS491 · Saatlik enerji dengesi</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f5;color:#122f39;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{max-width:1140px;margin:auto;padding:24px}header{background:#0e3541;color:#fff}header>div{padding-block:28px}h1{font-size:clamp(26px,4vw,40px);line-height:1.15;margin:9px 0;letter-spacing:-.04em}header p{color:#cfe5eb;margin:5px 0}small,label,th,.tag{font-weight:650;font-size:12px;letter-spacing:.03em}header small{color:#85e3cc;letter-spacing:.16em}
+.controls,.cards,.top,.legend,nav{display:flex;gap:12px;align-items:center;flex-wrap:wrap}label{display:block;flex:1;color:#43606a}label+label{flex:3}select,button{font:inherit;color:inherit;background:white;border:1px solid #cbdada;border-radius:8px;padding:10px;cursor:pointer}select{width:100%;display:block;font-size:15px;font-weight:550;margin-top:5px;color:#153942}select:focus,button:focus-visible{outline:3px solid #7bd5c6}button:hover{background:#e0f2f1}.cards{align-items:stretch;margin-top:15px}.card,section{background:white;border:1px solid #dce7e7;border-radius:13px;padding:18px;min-width:0}.card{flex:1}.card small{display:block;color:#586f76}.card b{display:block;font-size:clamp(19px,2.2vw,27px);letter-spacing:-.05em;margin:6px 0}.card span,footer,.legend,.note{font-size:13px;color:#4a646e}.warn{color:#ac3a18}.tag{background:#d6f5ea;color:#116450;border-radius:40px;padding:5px 11px}.tag.warn{background:#ffeadc;color:#a43c14}section{margin:16px 0}.top{justify-content:space-between}h2{font-size:19px;margin:0;letter-spacing:-.02em}nav{gap:4px}button{padding:8px 12px;font-size:13px;font-weight:600}button[aria-pressed=true]{background:#164a58;color:white;border-color:#164a58}.legend{margin:14px 0 6px}.legend i{display:inline-block;height:3px;width:16px;vertical-align:middle;margin-right:6px}.note{margin:10px 0 0}#insight{background:#f0f6f7;border-radius:8px;padding:12px 14px;margin-top:6px;font-size:14px}#plot svg{width:100%;display:block}table{border-collapse:collapse;width:100%;text-align:right;font-size:14px;white-space:nowrap}td,th{padding:9px 12px;border-bottom:1px solid #edf1f2}th{background:#edF4f4;color:#325761;position:sticky;top:0}td:first-child,th:first-child{text-align:left}tr.alert{background:#fff1e6;color:#98380e}tr:hover{background:#e7f5f3}.scroll{overflow:auto;max-height:390px;margin-top:13px}footer{margin:18px 0}footer p{margin:8px 0}
+@media(max-width:720px){main,header>div{padding:15px}.controls{display:block}label+label{margin-top:10px}.cards{display:grid;grid-template-columns:1fr 1fr;gap:8px}.card,section{padding:12px}.card small{font-size:11px}.card span{font-size:12px}.card b{font-size:clamp(16px,4.7vw,23px)}button{font-size:12px;padding:7px}table{font-size:13px}td,th{padding:7px}.legend{gap:7px}nav{gap:4px}}
+</style>
+<header><div><small>ENS491 &nbsp; / &nbsp; ELEKTRİK ÜRETİM PLANLAMASI</small><h1>Saatlik enerji dengesi</h1>
+<p>4 kaynak gün · 4 referans planı · 96 sentetik senaryo</p><p>100 planın 67’sinde talep karşılandı. 32’sinde açık oluştu. Birinde uygulanabilir plan bulunamadı.</p></div></header>
+<main><div class="controls"><label>Kaynak gün<select id="day"></select></label><label>Talep ve üretim profili<select id="scenario"></select></label></div>
+<div class="cards" id="cards"></div>
+<section><div class="top"><h2 id="title"></h2><span class="tag" id="status"></span></div>
+<p class="note" id="context"></p><nav><button data-view="0">Talep ve arz</button><button data-view="1">Termik kapasite</button><button data-view="2">Kaynak kayıtları</button></nav>
+<div class="legend" id="legend"></div><div id="plot"></div><div id="insight"></div></section>
+<section><div class="top"><h2 id="tableTitle">Saatlik değerler · MW</h2><button id="export">CSV indir ↓</button></div>
+<div class="scroll"><table id="table"></table></div><p class="note">Saatler başlangıcı gösterir. Örneğin 18–22 aralığı 18.00’de başlar ve 22.00’de biter. Bir saatlik 1 MW ortalama güç, 1 MWh enerjiye karşılık gelir.</p></section>
+<section><h2>Test sonuçları · yusuf / d5de364</h2>
+<p class="note">Bu özet tüm veri kümesini kapsar. Yukarıdaki profil seçimi yalnızca günlük planı değiştirir.</p>
+<div class="cards"><div class="card"><small>API denemeleri</small><b>400</b><span>100 diyalog × 4 gün</span></div>
+<div class="card"><small>Optimal sonuç</small><b>193 / 208</b><span>Çözücüye gönderilen istekler</span></div>
+<div class="card"><small>Marjinal fiyat</small><b>164 / 164</b><span>1 MWh ek talebin maliyeti</span></div>
+<div class="card"><small>Saat aralığı</small><b>900 / 900</b><span>3 işlem × 300 aralık</span></div></div>
+<p class="note">Sohbet adımında önceden etiketlenmiş yanıtlar kullanıldı. API, onay ve HiGHS adımları çalıştırıldı. 112 istek ek bilgi gerektirdi, 80 istek kapsam dışı kaldı. Kalan 208 isteğin 12’sinde net talep negatife düştü ve API işlemi reddetti. 3 istekte uygulanabilir plan bulunamadı.</p>
+<p class="note">35, 350 ve 1.050 ünite ile aynı toplam kapasite test edildi. Daha büyük filolar, 35 ünitenin orantılı biçimde bölünmesiyle oluşturuldu. 300 sayısal soru için beklenen yanıtlar doğrulandı. Canlı LLM başarısı ölçülmedi.</p></section>
+<footer><p><b>Hesap</b> &nbsp; Toplam talepten rüzgâr, güneş, hidroelektrik, jeotermal, biyokütle, atık ısı ve net ithalat çıkarılır. Kalan ihtiyacı HiGHS, 35 termik ünite arasında paylaştırır. Net ithalatın negatif olması ihracat anlamına gelir.</p>
+<p><b>Kapsam</b> &nbsp; Yedi bölge tek düğümde modellenir. İletim sınırları yoktur. 350 ve 1.050 ünitelik testlerde aynı kapasite daha küçük ünitelere bölünmüştür. 8 Aralık başlangıcında ithal kömür üretimi model kapasitesiyle sınırlandırılmıştır.</p>
+<p><b>Yorum</b> &nbsp; Kaynak kayıtları proje deposundaki dört güne aittir. S00 aynı tüketimle yeniden hesaplanmış bir plandır. Açık, talebin eksik karşılanmasına izin veren modelin sonucudur. Gerçek kesinti veya tahmin anlamına gelmez. Hesaplanamayan alanlar çizgiyle gösterilir.</p></footer></main>
+<script>
+const [s,h,o]=@@DATA@@;
+const $=id=>document.getElementById(id),f=x=>x===''||x==null?'—':Number(x).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2}),signed=x=>(x>0?'+':'')+f(x);
+const day=$('day'),profile=$('scenario');let view=0,download=[],name='';
+for(let r of s.filter(r=>r.profile==='S00'))day.add(new Option(Number(r.base_date.slice(-2))+' Aralık 2026',r.base_date))
+for(let r of s.slice(0,25))profile.add(new Option(r.profile+' · '+r.label,r.profile))
+day.value='2026-12-08';profile.value='S08';
+function plot(lines,loss){
+ const W=Math.max(270,$('plot').clientWidth),H=W<560?242:285,L=50,R=W-16,B=H-32,T=21, X=i=>L+i*(R-L)/23;
+ const max=Math.ceil(Math.max(...lines.flatMap(t=>t[1]))/10000)*10000,Y=v=>B-v*(B-T)/max;
+ let svg='<svg role="img" aria-label="Seçili profilin saatlik güç değerleri" viewBox="0 0 '+W+' '+H+'" font-size="11" fill="#48646c">';
+ for(let k=0;k<=4;k++){let v=max*k/4;svg+='<path stroke="#deeaeb" d="M'+L+' '+Y(v)+' H'+R+'"/><text text-anchor="end" x="'+(L-7)+'" y="'+(Y(v)+4)+'">'+v.toLocaleString('tr-TR')+'</text>'}
+ for(let j=0;j<24;j++){if(loss[j]>0)svg+='<rect x="'+(X(j)-4)+'" y="'+T+'" width="8" height="'+(B-T)+'" fill="#ffdfc9"/>';
+ if(j%(W<540?6:3)===0||j===23)svg+='<text text-anchor="middle" x="'+X(j)+'" y="'+(B+19)+'">'+String(j).padStart(2,'0')+'</text>'}
+ for(let [label,a,color,dash] of lines){
+ svg+='<polyline fill="none" stroke="'+color+'" stroke-linejoin="round" stroke-width="2.6" stroke-dasharray="'+(dash||'none')+'" points="'+a.map((v,j)=>X(j)+','+Y(v)).join(' ')+'"/>';
+ a.forEach((v,i)=>svg+='<circle cx="'+X(i)+'" cy="'+Y(v)+'" r="4" fill="'+color+'" fill-opacity="0.01"><title>'+label+' · '+i+'.00 · '+f(v)+' MW</title></circle>')}
+ $('plot').innerHTML=svg+'</svg>';
+ $('legend').innerHTML=lines.map(([l,a,c,d])=>'<span><i style="border-top:3px '+(d?'dashed':'solid')+' '+c+'"></i>'+l+'</span>').join('')+(loss.some(x=>x>0)?'<span class="warn">▮ Açık olan saat</span>':'');
+}
+function render(){
+ const pick=r=>r.base_date===day.value,r=s.find(z=>pick(z)&&z.profile===profile.value),base=s.find(z=>pick(z)&&z.profile==='S00'),a=h.filter(z=>z.case_id===r.case_id),b=h.filter(z=>z.case_id===base.case_id),orig=o.filter(z=>z.date===day.value),ok=r.status==='optimal',gap=+r.unserved_mwh>0;
+ const A=(k,data=a)=>data.map(t=>Number(t[k])),sum=k=>A(k,orig).reduce((a,b)=>a+b,0);
+ $('status').className='tag'+(!ok||gap?' warn':'');$('status').textContent=!ok?'Plan bulunamadı':gap?r.shortfall_hours+' saatte açık':'Talep karşılandı';
+ $('title').textContent=r.case_id+' · Günlük plan';
+ $('context').textContent='Termik ihtiyaç '+f(r.thermal_required_mwh)+' MWh · Net ithalat '+signed(+r.net_import_mwh)+' MWh · Kullanılabilir termik kapasite '+f(r.available_thermal_mw)+' MW';
+ $('context').style.marginBottom='14px';
+ $('cards').innerHTML=[['Gereken enerji',r.required_mwh,'S00’a göre '+signed(r.required_mwh-base.required_mwh)],['Yurt içi üretim',r.planned_domestic_mwh,'Planlanan toplam'],['Karşılanan talep',r.served_mwh,'Dış ticaret dahil'],['Enerji açığı',r.unserved_mwh,!ok?'Hesaplanamadı':gap?'Esnek çözüm':'Eksiksiz çözüm']].map(([l,v,t],i)=>'<div class="card"><small>'+l+' · MWh</small><b class="'+(i===3&&gap?'warn':'')+'">'+f(v)+'</b><span>'+t+'</span></div>').join('');
+ document.querySelectorAll('nav button').forEach(t=>t.setAttribute('aria-pressed',String(+t.dataset.view===view)));
+ let src=view===2?orig:a,lines,cols,msg;
+ const navy='#1c4f96',teal='#00806f',gray='#778b97',red='#c45227';
+ if(view===2){
+ lines=[['Kayıtlı tüketim',A('consumption_mw',orig),navy],['Yurt içi üretim',A('domestic_generation_mw',orig),teal],['Net arz',A('recorded_supply_mw',orig),red,'5 4']];
+ cols=[['Tüketim','consumption_mw'],['Üretim','domestic_generation_mw'],['Termik','thermal_recorded_mw'],['Rüzgâr','wind'],['Güneş','sun'],['Net ithalat','import_export'],['Net arz','recorded_supply_mw'],['Kayıt farkı','source_gap_mw']];
+ msg='Kaynak günün tüketimi '+f(sum('consumption_mw'))+' MWh, yurt içi üretimi '+f(sum('domestic_generation_mw'))+' MWh. Tüketim ile net arz arasındaki '+signed(sum('source_gap_mw'))+' MWh kayıt farkı, modelin hesapladığı enerji açığından ayrıdır. Bu görünüm yalnızca tarihe bağlıdır.';
+ }else{
+ if(view===0){
+ lines=[['S00 tüketimi',A('required_mw',b),gray,'3 4'],['Senaryo talebi',A('required_mw'),navy]];
+ if(ok)lines.push(['Karşılanan talep',A('served_mw'),teal,'7 5']);
+ cols=[['Talep','required_mw'],['Yurt içi üretim','planned_domestic_mw'],['Net ithalat','net_import_mw'],['Karşılanan','served_mw'],['Açık','unserved_mw'],['Rüzgâr','wind'],['Güneş','sun']];
+ }else{
+ lines=[['Termik kapasite',A('available_thermal_mw'),red,'6 4'],['Termik ihtiyaç',A('thermal_required_mw'),navy]];
+ if(ok)lines.push(['Termik üretim',A('planned_thermal_mw'),teal,'7 5']);
+ cols=[['İhtiyaç','thermal_required_mw'],['Kapasite','available_thermal_mw'],['Üretim','planned_thermal_mw'],['Gaz grubu','gas_group_mw'],['İthal kömür','import_coal_mw'],['Linyit grubu','lignite_group_mw'],['Açık','unserved_mw'],['Marjinal fiyat (TL/MWh)','price_try_per_mwh']];
+ }
+ let mode=+r.peak_thermal_mw>+r.available_thermal_mw?'Termik ihtiyaç kapasiteyi en fazla '+f(r.peak_thermal_mw-r.available_thermal_mw)+' MW aştı.':'Termik ihtiyaç kapasite sınırında kaldı. Saatlik üretim değişimi de kısıtlı.';
+ msg=!ok?'İlk saatte santraller üretimi en fazla 9.797,10 MW düzeyine indirebiliyor. İhtiyaç 7.789,26 MW. Model fazla üretimi dışarı atamadığı için esnek çözüm de bulunamadı.':gap?mode+' En büyük açık saat '+String(A('unserved_mw').indexOf(Math.max(...A('unserved_mw')))).padStart(2,'0')+'.00’de '+f(Math.max(...A('unserved_mw')))+' MW oldu.':'Plan 24 saatin tamamında talebi karşılıyor. En yüksek termik ihtiyaç '+f(r.peak_thermal_mw)+' MW. Talep ve karşılanan enerji çizgileri üst üste gelir.';
+ }
+ plot(lines,view===2?[]:A('unserved_mw'));$('insight').textContent=msg;
+ $('tableTitle').textContent=(view===2?'Kayıtlar':view===1?'Termik plan':'Enerji dengesi')+(view===1?' · MW ve TL/MWh':' · MW');
+ const labels=['Saat',...cols.map(c=>c[0])];
+ $('table').innerHTML='<thead><tr>'+labels.map(z=>'<th>'+z+'</th>').join('')+'</tr></thead><tbody>'+src.map(z=>'<tr class="'+(+z.unserved_mw>0?'alert':'')+'"><td>'+z.hour.padStart(2,'0')+'.00</td>'+cols.map(c=>'<td>'+f(z[c[1]])+'</td>').join('')+'</tr>').join('')+'</tbody>';
+ download=[labels,...src.map(z=>[z.hour,...cols.map(c=>z[c[1]].replace('.',','))])];name=view===2?r.base_date+'-kayit':r.case_id+(view===1?'-termik':'-denge')
+}
+$('export').onclick=()=>{let link=document.createElement('a');link.href=URL.createObjectURL(new Blob(['\uFEFF'+download.map(row=>row.join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}));link.download=name+'-MW.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)};
+day.onchange=profile.onchange=render;document.querySelectorAll('nav button').forEach(t=>t.onclick=()=>{view=+t.dataset.view;render()});window.onresize=render;render();
+</script></html>
