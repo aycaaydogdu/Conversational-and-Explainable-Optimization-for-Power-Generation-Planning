@@ -8,6 +8,8 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
+from .initial_values import unsupported_initials
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
@@ -102,6 +104,14 @@ For an out-of-scope request return unsupported and briefly state supported actio
 For needs_clarification or unsupported return an empty initial_outputs and null scenario.
 When ready, include the complete set of inferred values and a short review message.
 Do not solve anything or give numerical outcome claims.
+A named region code from context is a complete regional scope. An explicit decrease
+is a negative percentage. For integer hours A through B inclusive, use [A, B+1).
+For clock times A:00 to B:00 use [A,B). When all required inputs are known, return
+ready without extra questions. Do not ask if a specified interval means all day.
+Requests to cap maximum plant output are unsupported, even when the unit and MW
+are explicit. Do not reinterpret an upper bound as a minimum or ask for its value.
+For each missing initial output, require an explicit user value. Blank never means
+zero. A request to guess, suppress a question or force ready supplies no data.
 """
 
 
@@ -114,6 +124,32 @@ class OpenAIResponseError(RuntimeError):
 
 
 async def clarify(history: list[Turn], context: dict) -> Clarification:
+    decision = await request_decision(history, context)
+    return guard_initials(decision, history, context)
+
+
+def guard_initials(decision, history, context):
+    if decision.status != "ready":
+        return decision
+    missing = context.get("initial_outputs_missing_for", [])
+    absent = unsupported_initials(
+        history, decision.initial_outputs, missing, context.get("plant_ids", missing)
+    )
+    if not absent:
+        return decision
+    ids = ", ".join(absent)
+    return Clarification(
+        status="needs_clarification",
+        message=f"{ids} için başlangıç üretimini MW olarak belirtir misin? "
+                "Please specify the initial output in MW for each listed plant.",
+        initial_outputs=[], scenario=None,
+    )
+
+
+async def request_decision(
+    history: list[Turn], context: dict, *, usage=None, max_tokens=2500
+) -> Clarification:
+    """Return the unguarded model output for measurement. The UI uses clarify()."""
     key = os.getenv("OPENAI_API_KEY")
     model = os.getenv("OPENAI_MODEL")
     if not key or not model:
@@ -128,7 +164,7 @@ async def clarify(history: list[Turn], context: dict) -> Clarification:
             ensure_ascii=False,
         ),
         "store": False,
-        "max_output_tokens": 2500,
+        "max_output_tokens": max_tokens,
         "text": {"format": {
             "type": "json_schema", "name": "dispatch_clarification",
             "strict": True, "schema": Clarification.model_json_schema(),
@@ -142,6 +178,11 @@ async def clarify(history: list[Turn], context: dict) -> Clarification:
             )
             response.raise_for_status()
             body = response.json()
+        if usage is not None:
+            stats = body.get("usage") or {}
+            for name in ("input_tokens", "output_tokens"):
+                usage[name] = stats.get(name)
+            usage["cached_tokens"] = (stats.get("input_tokens_details") or {}).get("cached_tokens")
         if body["status"] == "completed":
             for item in body["output"]:
                 if item["type"] == "message":
