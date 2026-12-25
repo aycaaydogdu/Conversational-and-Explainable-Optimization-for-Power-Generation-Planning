@@ -10,6 +10,9 @@ Writes
                                                                  single node, like the demo)
     data/real/days/<date>/demand.csv, plant_state.csv           the two upload files
     data/real/days/<date>/ptf.csv, actual_by_fuel.csv, meta.json for the market comparison
+                                                                 (actual_by_fuel.csv also holds the
+                                                                 dammed hydro output, used by
+                                                                 compare_market.py --hydro flexible)
 
 What is modelled (see docs/real_data.md):
   * Wind, solar, hydro, geothermal, biomass, waste heat and net imports are taken as they
@@ -158,8 +161,20 @@ def build_day(raw_dir: Path, plants: list[dict], shares: dict[str, float]):
     order = {p["plant_id"]: i for i, p in enumerate(plants)}
     state_rows.sort(key=lambda r: order[r[0]])
     return {"demand": demand_rows, "state": state_rows, "fuel_mw": fuel_mw, "thermal": thermal,
+            "dammed_hydro": {h: float(gen[h].get("dammed_hydro") or 0) for h in range(24)},
             "consumption": {h: float(cons[h]["consumption_mw"]) for h in range(24)},
             "ptf": {h: float(ptf[h]["ptf_try_per_mwh"]) for h in range(24)}, "warnings": warnings}
+
+
+def write_day(d: Path, day: dict) -> None:
+    """Here we write the files of one day (used by main and by calibrate.py)."""
+    write(d / "demand.csv", ["hour", "region_code", "demand_mw"], day["demand"])
+    write(d / "plant_state.csv", ["plant_id", "initial_output_mw", "available"], day["state"])
+    write(d / "ptf.csv", ["hour", "ptf_try_per_mwh"], [[h, day["ptf"][h]] for h in range(24)])
+    write(d / "actual_by_fuel.csv", ["hour", "consumption_mw", "thermal_mw", *THERMAL, "dammed_hydro"],
+          [[h, day["consumption"][h], round(day["thermal"][h], 1),
+            *[round(day["fuel_mw"][h][f], 1) for f in THERMAL], round(day["dammed_hydro"][h], 1)]
+           for h in range(24)])
 
 
 def main(argv=None) -> int:
@@ -186,12 +201,7 @@ def main(argv=None) -> int:
 
     day = build_day(Path(a.raw) / a.date, plants, region_demand_shares())
     d = out / "days" / a.date
-    write(d / "demand.csv", ["hour", "region_code", "demand_mw"], day["demand"])
-    write(d / "plant_state.csv", ["plant_id", "initial_output_mw", "available"], day["state"])
-    write(d / "ptf.csv", ["hour", "ptf_try_per_mwh"], [[h, day["ptf"][h]] for h in range(24)])
-    write(d / "actual_by_fuel.csv", ["hour", "consumption_mw", "thermal_mw", *THERMAL],
-          [[h, day["consumption"][h], round(day["thermal"][h], 1),
-            *[round(day["fuel_mw"][h][f], 1) for f in THERMAL]] for h in range(24)])
+    write_day(d, day)
     (d / "meta.json").write_text(json.dumps({
         "date": a.date, "plants": len(plants),
         "available_thermal_mw": sum(p["p_max_mw"] for p in plants),

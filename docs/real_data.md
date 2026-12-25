@@ -13,7 +13,11 @@ sisteminin gerçek ölçeğini koyar. Mevcut `backend/` koduna dokunmaz: aynı C
 | `tools/real_data/compare_market.py` | Günü projenin kendi LP'si ile çözer; LP fiyatını gerçek PTF ile, LP'nin yakıt dağılımını gerçek üretimle karşılaştırır |
 | `data/real/assumptions/*.csv` | Kurulu güç, yakıt fiyatları, verimlilik, bölgesel paylar: her satırda kaynak ya da "VARSAYIM/TAHMİN" notu |
 | `data/real/system/` | Gerçek ölçekli termik filo: 35 toplulaştırılmış ünite, 36.449 MW kullanılabilir güç |
-| `tests/test_real_data.py` | 10 test; internet ve EPİAŞ hesabı olmadan, **sentetik** bir test günüyle çalışır |
+| `tools/real_data/calibrate.py` | Varsayımları adım adım değiştirip fiyat hatasını ölçer, ayarları başka günlerde dener |
+| `tools/real_data/explain_prices.py` | Her saat için fiyatı hangi santralin belirlediğini Türkçe yazar, grafik çizer |
+| `tools/real_data/hydro_report.py` | Barajlı hidroyu sabit ve esnek (LP kararı) modelde karşılaştırır |
+| `tests/test_real_data.py` | İnternet ve EPİAŞ hesabı olmadan, **sentetik** bir test günüyle çalışır |
+| `tests/test_hydro_and_price_setters.py` | Enerji sınırı (su değeri) ve fiyat açıklaması için küçük, elle kontrol edilebilir sistemler |
 
 ## Nasıl çalıştırılır
 
@@ -66,7 +70,8 @@ yeterli. Kod değişmez.
 
 ## Sınırlar
 
-- Barajlı hidronun su değeri modellenmez; hidro gerçekleşen üretimiyle sabit alınır.
+- Varsayılan karşılaştırmada barajlı hidro gerçekleşen üretimiyle sabit alınır.
+  `--hydro flexible` ile su miktarı modele verilir, zamanlamaya LP karar verir (aşağıda).
 - İkili anlaşmalar, yan hizmetler, YEKDEM ve santrallerin teklif stratejisi yoktur. LP fiyatı
   kısa dönem marjinal maliyettir, PTF ise teklif bazlıdır. Fark beklenir ve bulgudur.
 - Toplulaştırılmış ünitelerde `p_min = 0` alınmıştır (açma/kapama yok).
@@ -97,6 +102,66 @@ gerçekten az kullanıyor. Gaz filosunu daha fazla verim kademesine bölmek sır
 ```bash
 python tools/real_data/calibrate.py 2026-12-10 --validate 2026-12-06 2026-12-08 2026-12-09
 ```
+
+## Fiyatı hangi santral belirledi? (açıklanabilirlik)
+
+`solver.py` artık her saat ve düğüm için `price_setters` döndürür: fiyatı belirleyen santral ve
+nedeni. Bu bilgi tahmin değildir, çözücünün dual değerlerinden okunur:
+
+| Neden | Anlamı |
+|---|---|
+| `marginal_plant` | Sınırları arasında çalışan bir santralin maliyeti fiyata eşit: fiyatı o belirledi |
+| `energy_limited` | Günlük enerji sınırı olan bir santral (baraj) marjinal: fiyat = suyun değeri |
+| `ramp_limited` | Hiçbir santral serbest değil; rampa sınırları fiyatı belirledi (negatif fiyat da olabilir) |
+| `unserved` | Talep karşılanamıyor, fiyat VOLL |
+| `demand_response` | Ücretli talep azaltımı marjinal |
+| `network` | Fiyat, sıkışık bir hat üzerinden başka bölgede belirlendi |
+
+```bash
+python tools/real_data/calibrate.py 2026-12-10 --validate 2026-12-06 2026-12-08 2026-12-09
+python tools/real_data/explain_prices.py 2026-12-08 --plot      # Türkçe saat saat açıklama + grafik
+```
+
+Bulgu: kalibre modelde fiyatı gün boyunca 2–4 santral grubu belirliyor (çoğunlukla doğal gaz A ve B,
+gece ve hafta sonu ithal kömür). Model fiyatı bu yüzden basamaklı; gerçek PTF ise her saat değişiyor.
+Hatanın büyük kısmı bu basamaklardan ve 4.500 TL tavan saatlerinden geliyor. Sıradaki adım gaz
+filosunu daha çok verim kademesine bölmek.
+
+## Barajlı hidro esnek (su değeri)
+
+`model.py` yeni bir kısıt grubu aldı: `energy_limits`. Bir santral grubunun gün boyunca
+üretebileceği toplam enerjiyi sınırlar (`eq`: tam bu kadar, `max`: en çok bu kadar). Dual değeri
+suyun değeridir: bir MWh daha su olsaydı maliyet ne kadar düşerdi.
+
+`--hydro flexible` modunda barajlar tek bir toplam ünite (`TR_HYD_DAM`) olur. Günün gerçek su
+miktarı (günlük barajlı hidro MWh) bu üniteye verilir ve tamamı kullanılmalıdır. Saatlik üretim
+günün en düşük gerçek üretimi ile en yüksek gerçek üretimi × 1,03 arasında kalır. Talep termik +
+barajlı hidro olur. Hangi saatte ne kadar su kullanılacağına LP karar verir.
+
+```bash
+python tools/real_data/calibrate.py 2026-12-10 --validate 2026-12-06 2026-12-08 2026-12-09 --hydro flexible
+python tools/real_data/hydro_report.py 2026-12-10 --show 2026-12-09
+```
+
+| Gün | Rol | Fiyat hatası, sabit | Fiyat hatası, esnek | Hidro takvimi benzerliği | Su değeri (TL/MWh) |
+|---|---|---|---|---|---|
+| 6 Ara | test | %11,2 | %17,5 | 0,96 | 2.228 |
+| 8 Ara | test | %13,4 | %14,3 | 0,93 | 3.609 |
+| 9 Ara | test | %14,0 | %15,7 | 0,96 | 3.609 |
+| 10 Ara | ayar | %11,6 | %11,6 | 0,80 | 3.166 |
+
+Benzerlik: modelin saatlik hidro kararı ile barajların gerçek üretimi arasındaki korelasyon.
+
+Bulgular:
+- Model, sadece maliyete bakarak suyu gerçek barajlara çok benzer saatlere koyuyor: gece az,
+  akşam pikinde çok (korelasyon 0,80–0,96). Bant genişletilince de (günün en düşüğü × 0,5,
+  en yükseği × 1,3) korelasyon 0,85–0,95 kalıyor; yani benzerlik bandın dar olmasından gelmiyor.
+- Fiyat hatası düşmüyor, test günlerinde biraz artıyor. Model suyu gerçekten biraz daha fazla akşama
+  kaydırıyor (akşam 16–21 arası %5–8 fazla), gaz santrallerinin yerini alıyor ve akşam fiyatı
+  düşüyor. Gerçek piyasada ise akşam fiyatını teklif davranışı ve kıtlık yukarı çekiyor.
+- Bu yüzden fiyat karşılaştırmasında varsayılan `--hydro fixed` kalır. Esnek hidro, senaryo
+  analizi için kullanılır: kuraklık (daha az su), rüzgârın düşmesi gibi durumlarda barajların nasıl
+  davranacağını ve fiyatın nasıl değişeceğini model kendisi hesaplar.
 
 ## Testteki sentetik gün
 

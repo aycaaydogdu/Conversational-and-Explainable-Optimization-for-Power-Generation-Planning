@@ -9,6 +9,14 @@ upload, solves the strict baseline with backend/model.py + backend/solver.py, an
 
 Writes data/real/days/<date>/comparison.csv and comparison.json (and comparison.png with --plot).
 The numbers only make sense for a day built by build_case.py from EPİAŞ data.
+
+--hydro flexible  Dammed hydro is no longer taken as it ran. One aggregate reservoir unit
+                  (HYDRO_ID) gets that day's actual water (the daily dammed hydro MWh, which
+                  must all be used) and the LP decides in which hours to use it, between the
+                  day's lowest and highest actual output (x HYDRO_HEADROOM). Demand grows by
+                  the actual hydro output, so the LP now covers thermal + dammed hydro.
+                  The files go to comparison_hydro.csv / .json / .png.
+Each hour also gets the plant that sets the LP price (from solver.py price_setters).
 """
 from __future__ import annotations
 
@@ -23,11 +31,37 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 FUELS = ("gas", "import_coal", "lignite")
-FUEL_OF_CODE = {"GAS": "gas", "ICOAL": "import_coal", "LIG": "lignite"}
+FUEL_OF_CODE = {"GAS": "gas", "ICOAL": "import_coal", "LIG": "lignite", "HYD": "dammed_hydro"}
+HYDRO_ID = "TR_HYD_DAM"     # one aggregate reservoir unit; the model is single-node, so its
+HYDRO_REGION = "DOG"        # region only labels it (most dams are in the east)
+HYDRO_HEADROOM = 1.03       # same margin as the coal/lignite availability in calibrate.py
+HYDRO_FLOOR = 1.0           # lowest hourly output = day's lowest actual x this (minimum flows)
 
 
 def fuel_of(plant_id: str) -> str:
     return FUEL_OF_CODE[plant_id.split("_")[1]]
+
+
+def add_flexible_hydro(pi: dict, actual: dict) -> dict:
+    """Here we hand the day's dammed hydro to the LP as one reservoir with a daily energy limit."""
+    if "dammed_hydro" not in actual[0]:
+        raise ValueError("actual_by_fuel.csv has no dammed_hydro column: rebuild the day with build_case.py")
+    hyd = {h: float(actual[h]["dammed_hydro"]) for h in range(24)}
+    lo, hi = min(hyd.values()) * HYDRO_FLOOR, max(hyd.values()) * HYDRO_HEADROOM
+    pi["plants"].append({"plant_id": HYDRO_ID, "region_code": HYDRO_REGION, "p_min_mw": round(lo, 1),
+                         "p_max_mw": round(hi, 1), "ramp_up_mw_per_h": round(hi, 1),
+                         "ramp_down_mw_per_h": round(hi, 1), "cost_per_mwh": 0.0, "available": True,
+                         "initial_output_mw": round(hyd[0], 1)})
+    for h in range(24):
+        total = pi["demand_mw_by_hour"][h]
+        regions = pi["demand_mw_by_region_by_hour"][h]
+        for z in regions:                                   # hydro shared like the thermal demand
+            regions[z] = regions[z] + hyd[h] * (regions[z] / total if total else 1 / len(regions))
+        pi["demand_mw_by_hour"][h] = total + hyd[h]
+    pi["energy_limits"] = [{"limit_id": "DAMMED_HYDRO", "plant_ids": [HYDRO_ID],
+                            "energy_mwh": round(sum(hyd.values()), 1), "sense": "eq"}]
+    pi["provenance"]["dammed_hydro"] = "actual_by_fuel.csv (daily total = water available)"
+    return pi
 
 
 def planning_input(system_dir: Path, day_dir: Path) -> dict:
@@ -52,11 +86,16 @@ def read_csv(path: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
-def compare(system_dir: Path, day_dir: Path) -> dict:
+def compare(system_dir: Path, day_dir: Path, hydro: str = "fixed") -> dict:
     from backend.model import build_model
     from backend.solver import solve
 
     pi = planning_input(system_dir, day_dir)
+    actual = {int(r["hour"]): r for r in read_csv(day_dir / "actual_by_fuel.csv")}
+    if hydro == "flexible":
+        pi = add_flexible_hydro(pi, actual)
+    elif hydro != "fixed":
+        raise ValueError("hydro must be 'fixed' or 'flexible'")
     res = solve(build_model(pi))
     mode = "strict"
     if res["status"] == "infeasible":
@@ -68,20 +107,25 @@ def compare(system_dir: Path, day_dir: Path) -> dict:
         raise RuntimeError(f"LP status {res['status']}")
 
     ptf = {int(r["hour"]): float(r["ptf_try_per_mwh"]) for r in read_csv(day_dir / "ptf.csv")}
-    actual = {int(r["hour"]): r for r in read_csv(day_dir / "actual_by_fuel.csv")}
     price = {p["hour"]: p["price_per_mwh"] for p in res["prices"]}
-    model_fuel = {h: dict.fromkeys(FUELS, 0.0) for h in range(24)}
+    model_fuel = {h: dict.fromkeys(FUELS + ("dammed_hydro",), 0.0) for h in range(24)}
     for g in res["generation"]:
         model_fuel[g["hour"]][fuel_of(g["plant_id"])] += g["output_mw"]
     unserved = {u["hour"]: u["unserved_mw"] for u in res.get("unserved", [])}
+    setter = {s_["hour"]: s_ for s_ in res["price_setters"]}
 
     rows = []
     for h in range(24):
-        rows.append({"hour": h, "thermal_demand_mw": round(pi["demand_mw_by_hour"][h], 1),
-                     "ptf_try_per_mwh": ptf[h], "lp_price_try_per_mwh": round(price[h], 1),
-                     **{f"actual_{f}_mw": float(actual[h][f]) for f in FUELS},
-                     **{f"lp_{f}_mw": round(model_fuel[h][f], 1) for f in FUELS},
-                     "lp_unserved_mw": unserved.get(h, 0.0)})
+        row = {"hour": h, "thermal_demand_mw": round(pi["demand_mw_by_hour"][h], 1),
+               "ptf_try_per_mwh": ptf[h], "lp_price_try_per_mwh": round(price[h], 1),
+               **{f"actual_{f}_mw": float(actual[h][f]) for f in FUELS},
+               **{f"lp_{f}_mw": round(model_fuel[h][f], 1) for f in FUELS},
+               "lp_unserved_mw": unserved.get(h, 0.0),
+               "price_reason": setter[h]["reason"], "price_set_by": " ".join(setter[h]["plant_ids"])}
+        if hydro == "flexible":
+            row["actual_dammed_hydro_mw"] = float(actual[h]["dammed_hydro"])
+            row["lp_dammed_hydro_mw"] = round(model_fuel[h]["dammed_hydro"], 1)
+        rows.append(row)
 
     # price metrics only where the LP is not at VOLL (a shortage hour has no meaningful price)
     pairs = [(r["lp_price_try_per_mwh"], r["ptf_try_per_mwh"]) for r in rows if r["lp_unserved_mw"] == 0]
@@ -112,6 +156,11 @@ def compare(system_dir: Path, day_dir: Path) -> dict:
         "energy_share_actual": {f: round(energy_actual[f] / total, 3) for f in FUELS},
         "energy_share_lp": {f: round(energy_lp[f] / total, 3) for f in FUELS},
         "unserved_mwh": round(sum(unserved.values()), 1),
+        "hydro": hydro,
+        "water_value_try_per_mwh": (res["energy_limits"][0]["value_per_mwh"]
+                                    if hydro == "flexible" else None),
+        "price_reasons": {k: sum(1 for r in rows if r["price_reason"] == k)
+                          for k in sorted({r["price_reason"] for r in rows})},
         "warnings": res["warnings"],
     }
     return {"rows": rows, "summary": summary}
@@ -145,18 +194,21 @@ def main(argv=None) -> int:
     ap.add_argument("date")
     ap.add_argument("--real", default=str(ROOT / "data" / "real"))
     ap.add_argument("--plot", action="store_true")
+    ap.add_argument("--hydro", choices=("fixed", "flexible"), default="fixed",
+                    help="dammed hydro as it ran (fixed) or scheduled by the LP (flexible)")
     a = ap.parse_args(argv)
     real = Path(a.real)
     day_dir = real / "days" / a.date
-    out = compare(real / "system", day_dir)
+    out = compare(real / "system", day_dir, hydro=a.hydro)
     rows = out["rows"]
-    with (day_dir / "comparison.csv").open("w", newline="", encoding="utf-8") as f:
+    name = "comparison" if a.hydro == "fixed" else "comparison_hydro"
+    with (day_dir / f"{name}.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")
         w.writeheader(); w.writerows(rows)
-    (day_dir / "comparison.json").write_text(json.dumps(out["summary"], indent=2, ensure_ascii=False) + "\n",
+    (day_dir / f"{name}.json").write_text(json.dumps(out["summary"], indent=2, ensure_ascii=False) + "\n",
                                              encoding="utf-8")
     if a.plot:
-        plot(rows, day_dir / "comparison.png")
+        plot(rows, day_dir / f"{name}.png")
     print(json.dumps(out["summary"], indent=2, ensure_ascii=False))
     return 0
 

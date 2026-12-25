@@ -2,6 +2,9 @@
 
     python tools/real_data/calibrate.py 2026-12-10
 
+calibrated_hourly.csv holds every hour of the calibrated runs (step 3 and the validation days):
+prices, dispatch by fuel and the plant that sets the LP price (read it with explain_prices.py).
+
 Each step starts from data/real/assumptions/, writes a changed copy to a temporary folder,
 rebuilds the case and runs compare_market. Nothing in data/real/assumptions/ is modified.
 
@@ -18,6 +21,10 @@ Steps
 Out-of-sample check (the settings of step 3 are kept fixed and applied to other days):
 
     python tools/real_data/calibrate.py 2026-12-10 --validate 2026-12-06 2026-12-08 2026-12-09
+
+The same with dammed hydro scheduled by the LP (results go to <day>/hydro_flexible/):
+
+    python tools/real_data/calibrate.py 2026-12-10 --validate 2026-12-06 2026-12-08 2026-12-09 --hydro flexible
 """
 from __future__ import annotations
 
@@ -35,6 +42,7 @@ import build_case as bc  # noqa: E402
 import compare_market as cm  # noqa: E402
 
 USD_TRY, COAL_MWH_PER_T = 50.8851, 6.978
+HYDRO = "fixed"            # set by --hydro; "flexible" lets the LP schedule dammed hydro
 
 
 def rows(path):
@@ -62,13 +70,8 @@ def run(assume: Path, raw: Path, date: str, work: Path) -> dict:
     bc.write(out / "system" / "plants.csv", cols, [[p[c] for c in cols] for p in plants])
     day = bc.build_day(raw / date, plants, bc.region_demand_shares(assume))
     d = out / "days" / date
-    bc.write(d / "demand.csv", ["hour", "region_code", "demand_mw"], day["demand"])
-    bc.write(d / "plant_state.csv", ["plant_id", "initial_output_mw", "available"], day["state"])
-    bc.write(d / "ptf.csv", ["hour", "ptf_try_per_mwh"], [[h, day["ptf"][h]] for h in range(24)])
-    bc.write(d / "actual_by_fuel.csv", ["hour", "consumption_mw", "thermal_mw", *bc.THERMAL],
-             [[h, day["consumption"][h], round(day["thermal"][h], 1),
-               *[round(day["fuel_mw"][h][f], 1) for f in bc.THERMAL]] for h in range(24)])
-    return cm.compare(out / "system", d)
+    bc.write_day(d, day)
+    return cm.compare(out / "system", d, hydro=HYDRO)
 
 
 def main(argv=None) -> int:
@@ -78,7 +81,11 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default=None, help="folder for calibration.json (default: the day folder)")
     ap.add_argument("--validate", nargs="*", default=[], metavar="DATE",
                     help="other days to test step 3's settings on, unchanged")
+    ap.add_argument("--hydro", choices=("fixed", "flexible"), default="fixed",
+                    help="dammed hydro as it ran (fixed) or scheduled by the LP within its daily water")
     a = ap.parse_args(argv)
+    global HYDRO
+    HYDRO = a.hydro
     raw = Path(a.raw)
     results = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -144,7 +151,7 @@ def main(argv=None) -> int:
             if p["fuel"] == "gas":
                 p["price"] = f"{base_gas * best[1]:.1f}"
         write_rows(assume / "fuel_prices.csv", prices)
-        validation = []
+        validation, validation_rows = [], []
         for day in a.validate:
             vt = tmp / f"v_{day}"
             shutil.copytree(assume, vt / "assume")
@@ -160,7 +167,10 @@ def main(argv=None) -> int:
                     out_tiers.append(t)
             write_rows(vt / "assume" / "fuel_tiers.csv", out_tiers)
             for label, adir in (("as is", bc.ASSUME), ("calibrated on " + a.date, vt / "assume")):
-                s_ = run(Path(adir), raw, day, vt / label.replace(" ", "_"))["summary"]
+                res_ = run(Path(adir), raw, day, vt / label.replace(" ", "_"))
+                s_ = res_["summary"]
+                if label != "as is":
+                    validation_rows += [{"date": day, **r} for r in res_["rows"]]
                 validation.append({"date": day, "settings": label, "lp_status": s_["lp_status"],
                                    "verified": s_["verified"], "mean_ptf": s_["mean_ptf"],
                                    "mean_lp_price": s_["mean_lp_price"], "price_mae": s_["price_mae_try_per_mwh"],
@@ -169,6 +179,8 @@ def main(argv=None) -> int:
                                    "share_actual": s_["energy_share_actual"]})
 
     out = Path(a.out) if a.out else ROOT / "data" / "real" / "days" / a.date
+    if a.hydro == "flexible" and not a.out:
+        out = out / "hydro_flexible"
     out.mkdir(parents=True, exist_ok=True)
     (out / "calibration.json").write_text(json.dumps([{k: v for k, v in r.items() if k != "rows"} for r in results],
                                                       indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -177,6 +189,8 @@ def main(argv=None) -> int:
         w.writerow(["hour", "ptf"] + [f"lp_step{r['step']}" for r in results])
         for h in range(24):
             w.writerow([h, results[0]["rows"][h]["ptf_try_per_mwh"]] + [r["rows"][h]["lp_price_try_per_mwh"] for r in results])
+    step3 = [{"date": a.date, **r} for r in results[-1]["rows"]]
+    write_rows(out / "calibrated_hourly.csv", step3 + validation_rows)
     if a.validate:
         (out / "validation.json").write_text(json.dumps(validation, indent=2, ensure_ascii=False) + "\n",
                                              encoding="utf-8")

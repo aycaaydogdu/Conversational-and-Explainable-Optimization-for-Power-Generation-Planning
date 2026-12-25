@@ -154,3 +154,57 @@ def test_calibration_runs_all_steps_and_keeps_tables(tmp_path):
     assert all(r["lp_status"] == "optimal" and r["verified"] for r in res)
     assert res[3]["price_mae"] <= res[2]["price_mae"]          # the fitted step never does worse
     assert {p.name: p.read_text() for p in build_case.ASSUME.glob("*.csv")} == before
+
+
+# ---------------------------------------------------------------- flexible hydro and price explanation
+def test_actual_by_fuel_has_dammed_hydro(built):
+    day = rows(built / "days" / DAY / "actual_by_fuel.csv")
+    gen = rows(FIXTURE / DAY / "generation.csv")
+    assert [float(r["dammed_hydro"]) for r in day] == [float(r["dammed_hydro"]) for r in gen]
+
+
+def test_flexible_hydro_uses_exactly_the_day_water(built):
+    out = compare_market.compare(built / "system", built / "days" / DAY, hydro="flexible")
+    s, r = out["summary"], out["rows"]
+    assert s["lp_status"] == "optimal" and s["verified"] and s["hydro"] == "flexible"
+    assert sum(x["lp_dammed_hydro_mw"] for x in r) == pytest.approx(sum(x["actual_dammed_hydro_mw"] for x in r), abs=1)
+    lo, hi = min(x["actual_dammed_hydro_mw"] for x in r), max(x["actual_dammed_hydro_mw"] for x in r)
+    assert all(lo - 1 <= x["lp_dammed_hydro_mw"] <= hi * compare_market.HYDRO_HEADROOM + 1 for x in r)
+    for x in r:                                   # thermal + hydro still meets the enlarged demand
+        lp = sum(x[f"lp_{f}_mw"] for f in compare_market.FUELS) + x["lp_dammed_hydro_mw"]
+        assert lp == pytest.approx(x["thermal_demand_mw"], abs=1)
+    assert s["water_value_try_per_mwh"] is not None
+    assert all(x["price_reason"] for x in r)
+
+
+def test_fixed_mode_rows_name_the_price_setter(built):
+    r = compare_market.compare(built / "system", built / "days" / DAY)["rows"]
+    for x in r:
+        if x["price_reason"] == "marginal_plant":
+            assert x["price_set_by"]
+
+
+def test_explain_prices_writes_turkish_text(tmp_path):
+    import calibrate
+    import explain_prices
+    assert calibrate.main([DAY, "--raw", str(FIXTURE), "--out", str(tmp_path)]) == 0
+    hourly = tmp_path / "calibrated_hourly.csv"
+    assert len(rows(hourly)) == 24
+    assert explain_prices.main([DAY, "--file", str(hourly)]) == 0
+    text = (tmp_path / f"price_explanation_{DAY}.md").read_text(encoding="utf-8")
+    assert "fiyatı hangi santral belirledi" in text and text.count("TL/MWh, gerçek PTF") == 24
+
+
+def test_hydro_report_compares_both_runs(tmp_path):
+    import calibrate
+    import hydro_report
+    assert calibrate.main([DAY, "--raw", str(FIXTURE), "--out", str(tmp_path)]) == 0
+    assert calibrate.main([DAY, "--raw", str(FIXTURE), "--out", str(tmp_path / "hydro_flexible"),
+                           "--hydro", "flexible"]) == 0
+    assert calibrate.HYDRO == "flexible"
+    assert hydro_report.main([DAY, "--dir", str(tmp_path)]) == 0
+    text = (tmp_path / "hydro_flexible" / "hydro_report.md").read_text(encoding="utf-8")
+    assert DAY in text and "Su değeri" in text
+    assert (tmp_path / "hydro_flexible" / "hydro_report.png").exists()
+    calibrate.main([DAY, "--raw", str(FIXTURE), "--out", str(tmp_path / "again")])
+    assert calibrate.HYDRO == "fixed"              # the option does not leak into the next run

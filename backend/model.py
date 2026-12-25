@@ -23,6 +23,11 @@ INPUT CONTRACT (the confirmed dict that api.py sends, see "Efe için" note)
                                    "regions": [...] or None, "hours": [...] or None}
                                   set by scenarios.py (repair "demand_response")
     scenario_warnings             list of messages from scenarios.py (shown to the user)
+    energy_limits                 [{limit_id, plant_ids, energy_mwh, sense}, ...]
+                                  total energy a group of plants may produce over the day,
+                                  e.g. the water in a reservoir. sense "eq" (use exactly
+                                  this much, default) or "max" (at most this much). The dual
+                                  of the row is the value of one more MWh (water value).
 
 HOW THE NETWORK IS MODELLED
   - No `lines` given  -> "system" mode: one balance per hour with demand_mw_by_hour
@@ -37,8 +42,8 @@ MODES
     ramp-down limits that push generation above demand (there is no spill variable).
   - strict:   no unserved demand; if demand cannot be met, the LP is infeasible.
 
-Each constraint group is its own function below. New groups (reserve, hydro budget,
-storage, renewables) are added as new functions; existing ones do not change.
+Each constraint group is its own function below. New groups (reserve, storage,
+renewables) are added as new functions; existing ones do not change.
 """
 from __future__ import annotations
 
@@ -85,6 +90,7 @@ class LP:
     currency: str = "TRY"
     provenance: dict = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    energy_limits: list[dict] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- input checks
@@ -213,12 +219,47 @@ def validate(planning_input: dict) -> dict:
             raise PlanningInputError("Demand response by region needs the regional (lines) model")
         dr = {"max_fraction": frac, "cost_per_mwh": price, "regions": dr_regions,
               "hours": [int(h) for h in dr["hours"]] if dr.get("hours") is not None else None}
+    energy_limits = _validate_energy_limits(pi.get("energy_limits") or [], plants, hours, warnings)
     warnings = list(pi.get("scenario_warnings", [])) + warnings
     return {"hours": hours, "total": {t: float(total[t]) for t in hours}, "by_region": by_region,
             "regions": regions, "plants": plants, "lines": lines, "mode": mode,
             "voll": float(pi.get("voll_per_mwh", DEFAULT_VOLL)),
             "currency": pi.get("currency", "TRY"), "provenance": pi.get("provenance", {}),
-            "demand_response": dr, "warnings": warnings}
+            "demand_response": dr, "energy_limits": energy_limits, "warnings": warnings}
+
+
+def _validate_energy_limits(raw, plants, hours, warnings) -> list[dict]:
+    # Here we check the daily energy limits (hydro reservoirs and the like)
+    by_id = {p["plant_id"]: p for p in plants}
+    out, seen = [], set()
+    for e in raw:
+        lid = e.get("limit_id")
+        if not lid:
+            raise PlanningInputError("Every energy limit needs a limit_id")
+        if lid in seen:
+            raise PlanningInputError(f"Energy limit ids are not unique: {lid}")
+        seen.add(lid)
+        ids = list(e.get("plant_ids") or [])
+        unknown = [g for g in ids if g not in by_id]
+        if not ids or unknown:
+            raise PlanningInputError(f"Energy limit {lid}: unknown or empty plant_ids {unknown or ids}")
+        energy = float(e.get("energy_mwh", -1))
+        if energy < 0:
+            raise PlanningInputError(f"Energy limit {lid}: energy_mwh must be 0 or more")
+        sense = e.get("sense", "eq")
+        if sense not in ("eq", "max"):
+            raise PlanningInputError(f"Energy limit {lid}: sense must be 'eq' or 'max'")
+        units = [by_id[g] for g in ids if by_id[g]["available"]]
+        lo = sum(u["p_min_mw"] for u in units) * len(hours)
+        hi = sum(u["p_max_mw"] for u in units) * len(hours)
+        if energy > hi + 1e-6:
+            warnings.append(f"Energy limit {lid}: {energy:.0f} MWh is more than its plants can "
+                            f"produce in {len(hours)} hours ({hi:.0f} MWh)")
+        if energy < lo - 1e-6:
+            warnings.append(f"Energy limit {lid}: {energy:.0f} MWh is less than its plants' "
+                            f"minimum output over the day ({lo:.0f} MWh)")
+        out.append({"limit_id": lid, "plant_ids": ids, "energy_mwh": energy, "sense": sense})
+    return out
 
 
 # ---------------------------------------------------------------- builder
@@ -320,6 +361,17 @@ def _ramping(b, v):
                 b.row("ramp", (gid, t), -dn, up, [(j, 1.0), (b.cols[("p", (gid, t - 1))], -1.0)])
 
 
+def _energy_limits(b, v):
+    # 5. Here we limit the total energy of a group of plants over the day:
+    #    sum_t sum_g p[g,t] = E   (sense "eq")   or   <= E   (sense "max").
+    #    For a reservoir this lets the LP decide WHEN to use the water. The dual is the
+    #    water value: what one more MWh of water would save, in TRY/MWh.
+    for e in v["energy_limits"]:
+        cols = [b.cols[("p", (g, t))] for g in e["plant_ids"] for t in v["hours"]]
+        lo = e["energy_mwh"] if e["sense"] == "eq" else -INF
+        b.row("energy", (e["limit_id"],), lo, e["energy_mwh"], [(j, 1.0) for j in cols])
+
+
 def build_model(planning_input: dict) -> LP:
     """Here we build the base LP from the confirmed planning input (see INPUT CONTRACT)."""
     v = validate(planning_input)
@@ -341,9 +393,11 @@ def build_model(planning_input: dict) -> LP:
         _add_demand_response(b, v, nodes, demand)
     _balance(b, v, nodes, demand, regional)
     _ramping(b, v)
+    _energy_limits(b, v)
 
     A = sp.csc_matrix((b.v, (b.ri, b.ci)), shape=(len(b.rlo), len(b.c)))
     return LP(np.array(b.c, float), A, np.array(b.rlo, float), np.array(b.rhi, float),
               np.array(b.lo, float), np.array(b.hi, float), b.cn, b.rn, b.cols, b.rows,
               "regional" if regional else "system", v["mode"], nodes, v["hours"],
-              v["plants"], v["lines"], demand, v["currency"], v["provenance"], v["warnings"])
+              v["plants"], v["lines"], demand, v["currency"], v["provenance"], v["warnings"],
+              v["energy_limits"])

@@ -23,6 +23,17 @@ RESULT
   unserved      [{node, hour, unserved_mw}]       flexible mode only
   demand_response [{node, hour, reduced_mw, cost_per_mwh}]   only when the repair
                 "demand_response" is in the scenario (consumers paid to drop load)
+  energy_limits [{limit_id, energy_mwh, used_mwh, sense, binding, value_per_mwh}]
+                daily energy limits (e.g. a reservoir); value_per_mwh is the water value
+  price_setters [{node, hour, price_per_mwh, reason, plant_ids, text}]
+                why each price is what it is, read from the solution and its duals:
+                marginal_plant   a plant running between its limits has this cost
+                energy_limited   a plant with a daily energy limit is marginal; the price
+                                 is its cost + the value of its scarce energy (water value)
+                ramp_limited     no plant is free; ramp limits set the price
+                unserved         demand is cut, the price is VOLL
+                demand_response  paid demand reduction is marginal
+                network          set through a congested line by another region
   hint          (only when not optimal) a short user-facing reason and what to try
   warnings      input warnings from model.validate
   provenance    passed through from the planning input
@@ -111,6 +122,65 @@ def _dual_objective(lp, y) -> float:
     return float(total)
 
 
+def _price_setters(lp, x, y, price, generation, ramps, unserved, demand_response) -> list[dict]:
+    """Here we say, for every node and hour, what sets the price (see RESULT above)."""
+    tol = lambda p: 1e-4 + 1e-6 * max(1.0, abs(p))
+    limit_of = {}                                        # plant -> extra cost from its energy rows
+    for e in lp.energy_limits:
+        ye = float(y[lp.rows[("energy", (e["limit_id"],))]])
+        for g in e["plant_ids"]:
+            limit_of[g] = limit_of.get(g, 0.0) - ye
+    ramp_at = {}
+    for r in ramps:
+        ramp_at.setdefault(r["hour"], set()).add(r["plant_id"])
+    region = {g["plant_id"]: g["region_code"] for g in lp.plants}
+    regional = lp.network == "regional"
+    cut = {(u["node"], u["hour"]) for u in unserved}
+    dr_hours = {(d["node"], d["hour"]) for d in demand_response}
+    out = []
+    for n in lp.nodes:
+        for t in lp.hours:
+            p = price[(n, t)]
+            here = [g for g in generation if g["hour"] == t and (not regional or region[g["plant_id"]] == n)]
+            near_ramp = ramp_at.get(t, set()) | ramp_at.get(t + 1, set())
+
+            def eff(g):
+                return g["cost_per_mwh"] + limit_of.get(g["plant_id"], 0.0)
+            free = [g for g in here if g["state"] == "marginal" and abs(eff(g) - p) <= tol(p)]
+            if not free:                                  # degenerate: a plant at a limit with this cost
+                free = [g for g in here if g["state"] in ("at_max", "at_min") and abs(eff(g) - p) <= tol(p)]
+            ids = sorted(g["plant_id"] for g in free)
+            if ids:
+                hydro = [g for g in ids if g in limit_of]
+                who = ids[0] + " is" if len(ids) == 1 else ", ".join(ids[:-1]) + " and " + ids[-1] + " are"
+                water = "; ".join(f"{g} water value {limit_of[g]:.1f}" for g in hydro)
+                if hydro and len(hydro) == len(ids):
+                    reason = "energy_limited"
+                    text = (f"{who} marginal with a daily energy limit: the price {p:.1f} "
+                            f"{lp.currency}/MWh is the value of its stored energy ({water})")
+                else:
+                    reason = "marginal_plant"
+                    text = f"{who} marginal: the price is the running cost {p:.1f} {lp.currency}/MWh"
+                    if hydro:
+                        text += f" ({water})"
+            elif (n, t) in cut:
+                reason, text = "unserved", "Demand is cut in this hour, so the price is the VOLL"
+            elif (n, t) in dr_hours:
+                reason, text = "demand_response", "Paid demand reduction is the marginal resource"
+            elif near_ramp:
+                ids = sorted(near_ramp)
+                reason, text = "ramp_limited", (
+                    f"No plant is free to move: ramp limits of {', '.join(ids)} in hour {t} or "
+                    f"{t + 1} set the price")
+            elif regional:
+                reason, text = "network", "Set by another region through a congested line"
+            else:
+                reason, text = "other", "No single plant sets this price"
+            out.append({"node": n, "hour": t, "price_per_mwh": round(p, 3), "reason": reason,
+                        "plant_ids": ids, "text": text})
+    return out
+
+
 def _infeasible_hint(lp) -> str:
     """Here we say why an infeasible LP is infeasible, as far as its mode tells us."""
     if lp.mode == "strict":
@@ -195,6 +265,17 @@ def solve(lp) -> dict:
                 demand_response.append({"node": n, "hour": t, "reduced_mw": round(float(x[j]), 3),
                                         "cost_per_mwh": round(float(lp.c[j]), 3)})
 
+    # --- daily energy limits (reservoirs): how much was used and what the water is worth
+    energy_limits = []
+    for e in lp.energy_limits:
+        i = lp.rows[("energy", (e["limit_id"],))]
+        used = float(sum(x[lp.cols[("p", (g, t))]] for g in e["plant_ids"] for t in lp.hours))
+        energy_limits.append({"limit_id": e["limit_id"], "energy_mwh": e["energy_mwh"],
+                              "used_mwh": round(used, 3), "sense": e["sense"],
+                              "binding": abs(float(y[i])) > TOL,
+                              "value_per_mwh": round(-float(y[i]), 3)})
+    price_setters = _price_setters(lp, x, y, price, generation, ramps, unserved, demand_response)
+
     # --- verification: feasible within tolerance and provably optimal?
     Ax = lp.A @ x
     row_viol = float(max(np.max(lp.row_lo - Ax, initial=0), np.max(Ax - lp.row_hi, initial=0), 0))
@@ -225,6 +306,7 @@ def solve(lp) -> dict:
                          "verified": row_viol < 1e-4 and col_viol < 1e-4 and gap < 1e-7},
         "prices": [{"node": n, "hour": t, "price_per_mwh": round(p, 3)} for (n, t), p in price.items()],
         "generation": generation, "flows": flows, "binding_ramps": ramps, "unserved": unserved,
-        "demand_response": demand_response,
+        "demand_response": demand_response, "energy_limits": energy_limits,
+        "price_setters": price_setters,
     })
     return out
